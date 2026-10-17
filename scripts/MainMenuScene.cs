@@ -1407,12 +1407,12 @@ public partial class MainMenuScene : Control
         var states = new System.Collections.Generic.Dictionary<int, (CampaignAttemptKind Kind, bool CanReplay)>();
         MapInfoSheet sheet = CampaignConfirmSheet.Create(
             level,
-            actionsFor: target =>
+            inputFor: target =>
             {
                 var buttons = BuildCampaignSheetActions(target, out CampaignAttemptKind kind, out bool canReplay);
                 states[target] = (kind, canReplay);
                 LogCampaignSheetState(target, peek: target != shown, kind, canReplay);
-                return buttons;
+                return new CampaignConfirmSheet.LevelInput(buttons, kind);
             },
             // A restart confirm stacked over the sheet owns the input.
             canPage: () => _campaignRestartConfirm is not { IsOpen: true },
@@ -1484,7 +1484,8 @@ public partial class MainMenuScene : Control
     {
         string line =
             $"MainMenu: campaign sheet level {CampaignProgress.LabelFor(level)} state={kind} " +
-            $"actions=[{string.Join(",", CampaignSheetActions.For(kind, canReplay))}]";
+            $"actions=[{string.Join(",", CampaignSheetActions.For(kind, canReplay))}] " +
+            $"preview={(CampaignSheetActions.PreviewsAttempt(kind) ? "attempt" : "start")}";
         if (peek) Log.Debug(Log.LogCategory.Campaign, line + " (peek)");
         else Log.Info(Log.LogCategory.Campaign, line);
     }

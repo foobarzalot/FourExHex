@@ -13,7 +13,7 @@ using Godot;
 /// the heavy <see cref="HexMapView"/> only renders on change and the displayed
 /// thumbnail is a cheap texture.
 ///
-/// Two sources, both yielding a full <see cref="GameState"/> (so neutral / gold
+/// Four sources, each yielding a full <see cref="GameState"/> (so neutral / gold
 /// / mountain tiles all preview correctly):
 /// <list type="bullet">
 ///   <item><see cref="RequestRandom"/> — the seed's procedural board via the
@@ -22,6 +22,9 @@ using Godot;
 ///   synchronously via <see cref="SaveStore.LoadMap"/>.</item>
 ///   <item><see cref="RequestSlot"/> — a saved game's board loaded via
 ///   <see cref="SaveStore.LoadSlot"/> (the Load Game dialog).</item>
+///   <item><see cref="RequestCampaignAttempt"/> — a campaign level's stored
+///   unfinished attempt via <see cref="CampaignStore.LoadAttempt"/> (the
+///   campaign confirm sheet, when Continue would resume it).</item>
 /// </list>
 /// Requests are coalesced by a token so rapid seed typing only snapshots the
 /// latest. Instrumented under <see cref="Log.LogCategory.Display"/>.
@@ -170,6 +173,24 @@ public partial class MapThumbnailView : Control
                 throw new InvalidOperationException("MapThumbnailView.SetSaveStore not called");
             return _saveStore.LoadSlot(slotName).State;
         }, $"slot=\"{slotName}\"", token);
+    }
+
+    /// <summary>Preview a campaign level's stored attempt — the position
+    /// Continue resumes (the campaign confirm sheet). Re-reads the file via
+    /// <see cref="CampaignStore.LoadAttempt"/> rather than rendering the
+    /// <c>LoadedSave</c> the menu holds for Continue: the fog projection marks
+    /// the state's <c>Seen</c> set, and a preview must not touch the state a
+    /// launch is about to load. A vanished/corrupt file takes the
+    /// log-and-bail path like any other failed build.</summary>
+    public void RequestCampaignAttempt(int level)
+    {
+        int token = ++_renderToken;
+        string label = $"campaign-attempt level={CampaignProgress.LabelFor(level)}";
+        Log.Debug(Log.LogCategory.Display, $"MapThumbnail: request {label} token={token}");
+        _ = RenderAsync(() =>
+            CampaignStore.LoadAttempt(level)?.State
+            ?? throw new InvalidOperationException("no stored attempt"),
+            label, token);
     }
 
     /// <summary>Preview a starting map by slot name. Resolves through

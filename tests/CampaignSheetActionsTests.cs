@@ -42,6 +42,14 @@ public class CampaignSheetActionsTests
         Assert.False(CampaignSheetActions.RestartNeedsConfirm(CampaignAttemptKind.None));
     }
 
+    [Fact]
+    public void Preview_ShowsTheAttemptOnlyWhenItCanBeContinued()
+    {
+        Assert.True(CampaignSheetActions.PreviewsAttempt(CampaignAttemptKind.Unfinished));
+        Assert.False(CampaignSheetActions.PreviewsAttempt(CampaignAttemptKind.Finished));
+        Assert.False(CampaignSheetActions.PreviewsAttempt(CampaignAttemptKind.None));
+    }
+
     [Theory]
     [InlineData(0, true, 1)]
     [InlineData(0x40, true, 0x41)]

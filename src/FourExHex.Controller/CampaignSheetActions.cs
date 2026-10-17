@@ -39,6 +39,12 @@ public static class CampaignSheetActions
     /// progress; replacing a finished attempt (and its replay) is silent.</summary>
     public static bool RestartNeedsConfirm(CampaignAttemptKind kind) =>
         kind == CampaignAttemptKind.Unfinished;
+
+    /// <summary>The sheet's thumbnail draws the stored attempt's position only
+    /// when Continue would resume it; a finished attempt previews the starting
+    /// board Restart launches, like a level with nothing stored.</summary>
+    public static bool PreviewsAttempt(CampaignAttemptKind kind) =>
+        kind == CampaignAttemptKind.Unfinished;
 }
 
 /// <summary>

@@ -17,27 +17,32 @@ using Godot;
 /// </summary>
 public static class CampaignConfirmSheet
 {
+    /// <summary>A level's sheet inputs that depend on its stored attempt:
+    /// the buttons, and the attempt kind that picks the thumbnail source.</summary>
+    public readonly record struct LevelInput(
+        IReadOnlyList<MapInfoSheet.SheetAction> Actions, CampaignAttemptKind Kind);
+
     /// <summary>The sheet opened on <paramref name="level"/>.
-    /// <paramref name="actionsFor"/> supplies a level's buttons — called for
-    /// the opening level and for each neighbor the sheet pages to.</summary>
+    /// <paramref name="inputFor"/> supplies a level's buttons and attempt
+    /// kind — called for the opening level and for each neighbor the sheet
+    /// pages to.</summary>
     public static MapInfoSheet Create(
         int level,
-        Func<int, IReadOnlyList<MapInfoSheet.SheetAction>> actionsFor,
+        Func<int, LevelInput> inputFor,
         Func<bool> canPage,
         Action<int, int, string> stepped)
     {
         return new MapInfoSheet(
-            BuildPage(level, actionsFor(level)),
+            BuildPage(level, inputFor(level)),
             new MapInfoSheet.Paging(
                 level,
-                PageAt: target => BuildPage(target, actionsFor(target)),
+                PageAt: target => BuildPage(target, inputFor(target)),
                 Neighbor: CampaignSheetPaging.Neighbor,
                 CanPage: canPage,
                 Stepped: stepped));
     }
 
-    private static MapInfoSheet.SheetPage BuildPage(
-        int level, IReadOnlyList<MapInfoSheet.SheetAction> actions)
+    private static MapInfoSheet.SheetPage BuildPage(int level, LevelInput input)
     {
         int seed = CampaignProgress.SeedForLevel(level);
         string title = Strings.Get(StringKeys.CampaignLevelTitle,
@@ -73,19 +78,25 @@ public static class CampaignConfirmSheet
             new(colorName, new Color(colorHex)),
         };
 
+        // Preview the board the primary action opens: the stored position
+        // when Continue resumes it, else the exact board the level launches —
+        // its per-level roster (2–6 colors) and fixed terrain features, not
+        // the freeform roster/toggles — so the thumbnail matches the game.
+        Action<MapThumbnailView> requestThumbnail =
+            CampaignSheetActions.PreviewsAttempt(input.Kind)
+                ? thumb => thumb.RequestCampaignAttempt(level)
+                : thumb => thumb.RequestRandom(
+                    seed,
+                    CampaignProgress.MapGenOptionsForLevel(level),
+                    Player.BuildCampaignRoster(level),
+                    mode);
+
         return new MapInfoSheet.SheetPage(
             title,
             status,
             humans,
-            // Preview the exact board the level launches: its per-level roster
-            // (2–6 colors) and fixed terrain features — not the freeform
-            // roster/toggles — so the thumbnail matches the game.
-            thumb => thumb.RequestRandom(
-                seed,
-                CampaignProgress.MapGenOptionsForLevel(level),
-                Player.BuildCampaignRoster(level),
-                mode),
-            actions,
+            requestThumbnail,
+            input.Actions,
             gameMode,
             GameModeEmphasis: mode != GameMode.Freeform);
     }
