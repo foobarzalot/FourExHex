@@ -39,143 +39,44 @@ public static class CampaignAttempts
 
     /// <summary>Slot name of a level's attempt file (no extension).</summary>
     public static string FileNameFor(int level) => "level_" + CampaignProgress.LabelFor(level);
-}
 
-/// <summary>
-/// One row of the attempt index: enough to rank attempts by recency and
-/// tell finished from unfinished without opening the gzipped file.
-/// </summary>
-public readonly record struct CampaignAttemptEntry(
-    int Level, long SavedAtUnix, int TurnNumber, int? WinnerIndex)
-{
-    public bool IsFinished => WinnerIndex != null;
-}
-
-/// <summary>
-/// The recency index sidecar (<c>user://campaign_attempts.json</c>), one
-/// entry per level with a stored attempt. It exists so the landing page's
-/// Resume pick (<see cref="ResumeTarget.Pick"/>) never has to inflate up to
-/// 256 attempt files; the attempt file stays authoritative when a level is
-/// opened. Mutate via <see cref="Set"/> / <see cref="Remove"/>.
-/// </summary>
-public sealed class CampaignAttemptIndex
-{
-    private readonly Dictionary<int, CampaignAttemptEntry> _byLevel = new();
-
-    public IReadOnlyCollection<CampaignAttemptEntry> Entries => _byLevel.Values;
-
-    public void Set(CampaignAttemptEntry entry) => _byLevel[entry.Level] = entry;
-
-    public bool Remove(int level) => _byLevel.Remove(level);
-
-    /// <summary>
-    /// Tolerant read, like <see cref="CampaignProgress.FromStatuses"/>:
-    /// out-of-range levels dropped, duplicate levels keep the newest
-    /// <c>SavedAtUnix</c>, negative timestamps and turns clamp to zero.
-    /// </summary>
-    public static CampaignAttemptIndex FromEntries(IEnumerable<CampaignAttemptEntry>? entries)
-    {
-        var index = new CampaignAttemptIndex();
-        if (entries == null) return index;
-        foreach (CampaignAttemptEntry raw in entries)
-        {
-            if (raw.Level < 0 || raw.Level >= CampaignProgress.LevelCount) continue;
-            var entry = new CampaignAttemptEntry(
-                raw.Level, Math.Max(0, raw.SavedAtUnix), Math.Max(0, raw.TurnNumber), raw.WinnerIndex);
-            if (index._byLevel.TryGetValue(entry.Level, out CampaignAttemptEntry existing)
-                && existing.SavedAtUnix >= entry.SavedAtUnix)
-            {
-                continue;
-            }
-            index._byLevel[entry.Level] = entry;
-        }
-        return index;
-    }
-}
-
-/// <summary>
-/// JSON (de)serialization for <see cref="CampaignAttemptIndex"/>. Same
-/// posture as <see cref="CampaignSerializer"/>: unreadable input throws
-/// (the store catches and rebuilds), readable damage degrades via
-/// <see cref="CampaignAttemptIndex.FromEntries"/>.
-/// </summary>
-public static class CampaignAttemptIndexSerializer
-{
-    public const int CurrentFormatVersion = 1;
-
-    public static string Serialize(CampaignAttemptIndex index)
-    {
-        var data = new CampaignAttemptIndexData
-        {
-            FormatVersion = CurrentFormatVersion,
-            Entries = index.Entries
-                .OrderBy(e => e.Level)
-                .Select(e => new CampaignAttemptEntryData
-                {
-                    Level = e.Level,
-                    SavedAtUnix = e.SavedAtUnix,
-                    TurnNumber = e.TurnNumber,
-                    WinnerIndex = e.WinnerIndex,
-                })
-                .ToList(),
-        };
-        return JsonSerializer.Serialize(data, FourExHexJsonContext.Default.CampaignAttemptIndexData);
-    }
-
-    public static CampaignAttemptIndex Deserialize(string json)
-    {
-        CampaignAttemptIndexData? data = JsonSerializer.Deserialize(
-            json, FourExHexJsonContext.Default.CampaignAttemptIndexData);
-        if (data == null)
-        {
-            throw new InvalidOperationException("Campaign attempt index is empty or malformed.");
-        }
-        if (data.FormatVersion is < 1 or > CurrentFormatVersion)
-        {
-            throw new InvalidOperationException(
-                $"Unsupported campaign attempt index version {data.FormatVersion} " +
-                $"(expected 1..{CurrentFormatVersion}).");
-        }
-        return CampaignAttemptIndex.FromEntries(
-            data.Entries?.Select(d => new CampaignAttemptEntry(
-                d.Level, d.SavedAtUnix, d.TurnNumber, d.WinnerIndex)));
-    }
-}
-
-/// <summary>Wire DTO for <see cref="CampaignAttemptIndexSerializer"/>.</summary>
-public sealed class CampaignAttemptIndexData
-{
-    public int FormatVersion { get; set; }
-    public List<CampaignAttemptEntryData>? Entries { get; set; }
-}
-
-public sealed class CampaignAttemptEntryData
-{
-    public int Level { get; set; }
-    public long SavedAtUnix { get; set; }
-    public int TurnNumber { get; set; }
-    public int? WinnerIndex { get; set; }
+    /// <summary>The campaign's <see cref="AttemptIndex"/> key validity: a
+    /// level number.</summary>
+    public static bool IsValidLevel(int key) => key >= 0 && key < CampaignProgress.LevelCount;
 }
 
 /// <summary>
 /// What the landing page's Resume button opens: the most recently saved
-/// <em>unfinished</em> game across the freeform autosave slot and every
-/// stored campaign attempt. <see cref="CampaignLevel"/> null = the autosave.
+/// <em>unfinished</em> game across the freeform autosave slot, every stored
+/// campaign attempt and every stored calendar attempt. Both ladder fields
+/// null = the autosave.
 /// </summary>
-public readonly record struct ResumeTarget(int? CampaignLevel)
+public readonly record struct ResumeTarget(int? CampaignLevel, DateOnly? CalendarDate)
 {
-    public bool IsAutosave => CampaignLevel == null;
+    public bool IsAutosave => CampaignLevel == null && CalendarDate == null;
 
-    /// <summary>Null when nothing is resumable. Ties go to the autosave.</summary>
-    public static ResumeTarget? Pick(long? autosaveSavedAtUnix, IEnumerable<CampaignAttemptEntry> attempts)
+    /// <summary>Null when nothing is resumable. Ties go to the autosave,
+    /// then to the campaign.</summary>
+    public static ResumeTarget? Pick(
+        long? autosaveSavedAtUnix,
+        IEnumerable<AttemptEntry> campaignAttempts,
+        IEnumerable<AttemptEntry> calendarAttempts)
     {
-        ResumeTarget? best = autosaveSavedAtUnix != null ? new ResumeTarget(null) : null;
+        ResumeTarget? best = autosaveSavedAtUnix != null ? new ResumeTarget(null, null) : null;
         long bestAt = autosaveSavedAtUnix ?? long.MinValue;
-        foreach (CampaignAttemptEntry entry in attempts)
+        foreach (AttemptEntry entry in campaignAttempts)
         {
             if (entry.IsFinished) continue;
             if (best != null && entry.SavedAtUnix <= bestAt) continue;
-            best = new ResumeTarget(entry.Level);
+            best = new ResumeTarget(entry.Key, null);
+            bestAt = entry.SavedAtUnix;
+        }
+        foreach (AttemptEntry entry in calendarAttempts)
+        {
+            if (entry.IsFinished) continue;
+            if (!CalendarDay.TryFromKey(entry.Key, out DateOnly date)) continue;
+            if (best != null && entry.SavedAtUnix <= bestAt) continue;
+            best = new ResumeTarget(null, date);
             bestAt = entry.SavedAtUnix;
         }
         return best;

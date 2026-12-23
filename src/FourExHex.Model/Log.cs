@@ -63,6 +63,7 @@ public static class Log
         Share = 21,   // map sharing: export/import validate/write results, file-dialog outcomes, share-sheet hand-off
         Report = 22,  // player-initiated bug report: bundle staging, which compose rung was taken, send outcome
         Achieve = 23, // achievements: award evaluation at game end, guard skips, store load/save/unlock, unlock banner
+        Calendar = 24, // calendar ladder: today resolution, store load/save, status marks, day launch, sheet actions, panel draw census
     }
 
     /// <summary>Severity, ascending. <see cref="Off"/> disables a

@@ -67,7 +67,7 @@ public static class CampaignGridMath
     /// 0 25%) of the design. By symmetry: inside iff |u| ≤ 1 and
     /// |v| ≤ 1 − |u|/2.
     /// </summary>
-    private static bool InsideHex(float dx, float dy, float hexWidth, float hexHeight)
+    public static bool InsideHex(float dx, float dy, float hexWidth, float hexHeight)
     {
         float u = Math.Abs(dx) / (hexWidth / 2f);
         float v = Math.Abs(dy) / (hexHeight / 2f);

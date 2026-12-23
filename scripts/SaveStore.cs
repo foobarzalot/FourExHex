@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 FooBarzalot
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Godot;
@@ -33,6 +34,8 @@ public sealed class SaveStore
     // Independent of SaveDirectory so a campaign attempt and the freeform
     // autosave never clobber each other.
     public const string CampaignAttemptsDirectory = "user://campaign_saves/";
+    // Per-day calendar attempts: the same shape keyed by date, day_yyyyMMdd.json.gz.
+    public const string CalendarAttemptsDirectory = "user://calendar_saves/";
     private const string CompressedSaveExtension = ".json.gz";
     // Map-sharing staging dirs (issue #92). Export holds files being handed
     // to the OS share sheet; Import is the drop folder users copy .fxhmap
@@ -56,10 +59,11 @@ public sealed class SaveStore
         string? originMapName = null,
         IReadOnlyDictionary<PlayerId, int>? claimVictoryPromptedHighestThreshold = null,
         Replay? replay = null,
-        int? campaignLevel = null)
+        int? campaignLevel = null,
+        DateOnly? calendarDate = null)
     {
         WriteSlot(AutosaveSlotName, state, masterSeed, players, maxTurnNumber,
-            originMapName, claimVictoryPromptedHighestThreshold, replay, campaignLevel);
+            originMapName, claimVictoryPromptedHighestThreshold, replay, campaignLevel, calendarDate);
     }
 
     /// <summary>
@@ -77,11 +81,12 @@ public sealed class SaveStore
         string? originMapName = null,
         IReadOnlyDictionary<PlayerId, int>? claimVictoryPromptedHighestThreshold = null,
         Replay? replay = null,
-        int? campaignLevel = null)
+        int? campaignLevel = null,
+        DateOnly? calendarDate = null)
     {
         WriteSlotIn(SaveDirectory, slotName, state, masterSeed, players,
             maxTurnNumber, originMapName, claimVictoryPromptedHighestThreshold, replay,
-            campaignLevel);
+            campaignLevel, calendarDate);
     }
 
     /// <summary>
@@ -218,13 +223,14 @@ public sealed class SaveStore
         string? originMapName,
         IReadOnlyDictionary<PlayerId, int>? claimVictoryPromptedHighestThreshold,
         Replay? replay,
-        int? campaignLevel)
+        int? campaignLevel,
+        DateOnly? calendarDate)
     {
         EnsureDirectory(directory);
         string sanitized = SanitizeSlotName(slotName);
         string json = SerializeSlot(state, masterSeed, players, sanitized, maxTurnNumber,
             originMapName, claimVictoryPromptedHighestThreshold, replay, campaignLevel,
-            winnerIndex: null);
+            winnerIndex: null, calendarDate: calendarDate);
         AtomicWrite(directory, sanitized, json);
     }
 
@@ -239,14 +245,16 @@ public sealed class SaveStore
         IReadOnlyDictionary<PlayerId, int>? claimVictoryPromptedHighestThreshold,
         Replay? replay,
         int? campaignLevel,
-        int? winnerIndex) =>
+        int? winnerIndex,
+        DateOnly? calendarDate = null) =>
         SaveSerializer.Serialize(
             state, masterSeed, players, sanitizedSlotName, maxTurnNumber,
             originMapName, claimVictoryPromptedHighestThreshold,
             tutorial: null,
             replay: replay,
             campaignLevel: campaignLevel,
-            winnerIndex: winnerIndex);
+            winnerIndex: winnerIndex,
+            calendarDate: calendarDate);
 
     // --- Campaign attempts --------------------------------------------------
 
@@ -265,15 +273,48 @@ public sealed class SaveStore
         int maxTurnNumber,
         IReadOnlyDictionary<PlayerId, int>? claimVictoryPromptedHighestThreshold,
         Replay? replay,
+        int? winnerIndex) =>
+        WriteAttemptFile(CampaignAttemptsDirectory, CampaignAttemptPath(level),
+            CampaignAttempts.FileNameFor(level), state, masterSeed, players, maxTurnNumber,
+            claimVictoryPromptedHighestThreshold, replay, campaignLevel: level, calendarDate: null,
+            winnerIndex);
+
+    /// <summary>The calendar twin of <see cref="WriteCampaignAttempt"/>: a
+    /// day's stored attempt in <see cref="CalendarAttemptsDirectory"/>.</summary>
+    public (int RawBytes, int CompressedBytes) WriteCalendarAttempt(
+        DateOnly date,
+        GameState state,
+        int masterSeed,
+        IReadOnlyList<Player> players,
+        int maxTurnNumber,
+        IReadOnlyDictionary<PlayerId, int>? claimVictoryPromptedHighestThreshold,
+        Replay? replay,
+        int? winnerIndex) =>
+        WriteAttemptFile(CalendarAttemptsDirectory, CalendarAttemptPath(date),
+            CalendarDay.FileNameFor(date), state, masterSeed, players, maxTurnNumber,
+            claimVictoryPromptedHighestThreshold, replay, campaignLevel: null, calendarDate: date,
+            winnerIndex);
+
+    private (int RawBytes, int CompressedBytes) WriteAttemptFile(
+        string directory,
+        string path,
+        string slot,
+        GameState state,
+        int masterSeed,
+        IReadOnlyList<Player> players,
+        int maxTurnNumber,
+        IReadOnlyDictionary<PlayerId, int>? claimVictoryPromptedHighestThreshold,
+        Replay? replay,
+        int? campaignLevel,
+        DateOnly? calendarDate,
         int? winnerIndex)
     {
-        EnsureDirectory(CampaignAttemptsDirectory);
-        string slot = CampaignAttempts.FileNameFor(level);
+        EnsureDirectory(directory);
         string json = SerializeSlot(state, masterSeed, players, slot, maxTurnNumber,
             originMapName: null, claimVictoryPromptedHighestThreshold, replay,
-            campaignLevel: level, winnerIndex: winnerIndex);
+            campaignLevel: campaignLevel, winnerIndex: winnerIndex, calendarDate: calendarDate);
         byte[] packed = SaveCompression.Compress(json);
-        AtomicUserFile.WriteBytes(CampaignAttemptPath(level), packed);
+        AtomicUserFile.WriteBytes(path, packed);
         return (System.Text.Encoding.UTF8.GetByteCount(json), packed.Length);
     }
 
@@ -283,9 +324,17 @@ public sealed class SaveStore
     /// plus null — "no stored attempt", never a crash; the caller decides
     /// whether to drop the level's index entry.
     /// </summary>
-    public LoadedSave? TryLoadCampaignAttempt(int level)
+    public LoadedSave? TryLoadCampaignAttempt(int level) =>
+        TryLoadAttemptFile(CampaignAttemptPath(level),
+            $"campaign attempt for level {CampaignProgress.LabelFor(level)}", Log.LogCategory.Campaign);
+
+    /// <summary>The calendar twin of <see cref="TryLoadCampaignAttempt"/>.</summary>
+    public LoadedSave? TryLoadCalendarAttempt(DateOnly date) =>
+        TryLoadAttemptFile(CalendarAttemptPath(date),
+            $"calendar attempt for {CalendarDay.LabelFor(date)}", Log.LogCategory.Calendar);
+
+    private static LoadedSave? TryLoadAttemptFile(string path, string what, Log.LogCategory category)
     {
-        string path = CampaignAttemptPath(level);
         if (!FileAccess.FileExists(path)) return null;
         try
         {
@@ -300,19 +349,20 @@ public sealed class SaveStore
         }
         catch (System.Exception ex)
         {
-            GD.PushWarning($"Failed to read campaign attempt for level " +
-                $"{CampaignProgress.LabelFor(level)}: {ex.Message}");
-            Log.Warn(Log.LogCategory.Campaign,
-                $"SaveStore: attempt level {CampaignProgress.LabelFor(level)} unreadable " +
-                $"({ex.Message}) -> none");
+            GD.PushWarning($"Failed to read {what}: {ex.Message}");
+            Log.Warn(category, $"SaveStore: {what} unreadable ({ex.Message}) -> none");
             return null;
         }
     }
 
     /// <summary>Remove a level's stored attempt file. No-op when absent.</summary>
-    public void DeleteCampaignAttempt(int level)
+    public void DeleteCampaignAttempt(int level) => DeleteAttemptFile(CampaignAttemptPath(level));
+
+    /// <summary>Remove a day's stored attempt file. No-op when absent.</summary>
+    public void DeleteCalendarAttempt(DateOnly date) => DeleteAttemptFile(CalendarAttemptPath(date));
+
+    private static void DeleteAttemptFile(string path)
     {
-        string path = CampaignAttemptPath(level);
         if (!FileAccess.FileExists(path)) return;
         Error err = DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(path));
         if (err != Error.Ok)
@@ -343,8 +393,45 @@ public sealed class SaveStore
         return (long)FileAccess.GetModifiedTime(path);
     }
 
+    /// <summary>Days that have an attempt file on disk (for rebuilding a
+    /// missing index): every <c>day_yyyyMMdd.json.gz</c> whose name parses as a
+    /// real date. Empty when the directory doesn't exist.</summary>
+    public IReadOnlyList<DateOnly> ListCalendarAttemptDates()
+    {
+        var dates = new List<DateOnly>();
+        if (!DirAccess.DirExistsAbsolute(CalendarAttemptsDirectory)) return dates;
+        using DirAccess? dir = DirAccess.Open(CalendarAttemptsDirectory);
+        if (dir == null) return dates;
+        dir.ListDirBegin();
+        for (string name = dir.GetNext(); name != ""; name = dir.GetNext())
+        {
+            if (dir.CurrentIsDir()) continue;
+            if (!name.StartsWith("day_") || !name.EndsWith(CompressedSaveExtension)) continue;
+            string digits = name.Substring(4, name.Length - 4 - CompressedSaveExtension.Length);
+            if (int.TryParse(digits, out int key) && CalendarDay.TryFromKey(key, out DateOnly date))
+            {
+                dates.Add(date);
+            }
+        }
+        dir.ListDirEnd();
+        dates.Sort();
+        return dates;
+    }
+
+    /// <summary>File modification time (unix seconds) of a day's attempt
+    /// file, or 0 when absent.</summary>
+    public long CalendarAttemptSavedAtUnix(DateOnly date)
+    {
+        string path = CalendarAttemptPath(date);
+        if (!FileAccess.FileExists(path)) return 0;
+        return (long)FileAccess.GetModifiedTime(path);
+    }
+
     private static string CampaignAttemptPath(int level) =>
         CampaignAttemptsDirectory + CampaignAttempts.FileNameFor(level) + CompressedSaveExtension;
+
+    private static string CalendarAttemptPath(DateOnly date) =>
+        CalendarAttemptsDirectory + CalendarDay.FileNameFor(date) + CompressedSaveExtension;
 
     private static void AtomicWrite(string directory, string sanitized, string json) =>
         AtomicUserFile.Write(directory + sanitized + SaveExtension, json);

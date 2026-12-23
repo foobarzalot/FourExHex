@@ -34,7 +34,7 @@ public static class CampaignStore
     private const string AttemptIndexPath = "user://campaign_attempts.json";
 
     private static CampaignProgress? _progress;
-    private static CampaignAttemptIndex? _attempts;
+    private static AttemptIndex? _attempts;
     private static readonly SaveStore Saves = new();
 
     /// <summary>The loaded (or fresh) campaign progress. Mutate only via
@@ -126,7 +126,7 @@ public static class CampaignStore
     // --- Attempts -----------------------------------------------------------
 
     /// <summary>The recency index: one entry per level with a stored attempt.</summary>
-    public static CampaignAttemptIndex AttemptIndex
+    public static AttemptIndex AttemptIndex
     {
         get
         {
@@ -183,7 +183,7 @@ public static class CampaignStore
     {
         (int raw, int packed) = Saves.WriteCampaignAttempt(level, state, masterSeed, players,
             maxTurnNumber, claimVictoryPromptedHighestThreshold, replay, winnerIndex);
-        AttemptIndex.Set(new CampaignAttemptEntry(
+        AttemptIndex.Set(new AttemptEntry(
             level,
             System.DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             state.Turns.TurnNumber,
@@ -215,7 +215,7 @@ public static class CampaignStore
     private static void EnsureAttemptsLoaded()
     {
         if (_attempts != null) return;
-        _attempts = new CampaignAttemptIndex();
+        _attempts = new AttemptIndex();
         bool readable = false;
         try
         {
@@ -224,7 +224,7 @@ public static class CampaignStore
                 using FileAccess f = FileAccess.Open(AttemptIndexPath, FileAccess.ModeFlags.Read);
                 if (f != null)
                 {
-                    _attempts = CampaignAttemptIndexSerializer.Deserialize(f.GetAsText());
+                    _attempts = AttemptIndexSerializer.Deserialize(f.GetAsText(), CampaignAttempts.IsValidLevel);
                     readable = true;
                     Log.Debug(Log.LogCategory.Campaign,
                         $"CampaignStore: attempt index loaded ({_attempts.Entries.Count} entries)");
@@ -247,7 +247,7 @@ public static class CampaignStore
         {
             LoadedSave? save = Saves.TryLoadCampaignAttempt(level);
             if (save == null) continue;
-            _attempts!.Set(new CampaignAttemptEntry(
+            _attempts!.Set(new AttemptEntry(
                 level,
                 Saves.CampaignAttemptSavedAtUnix(level),
                 save.State.Turns.TurnNumber,
@@ -262,7 +262,7 @@ public static class CampaignStore
     {
         try
         {
-            AtomicUserFile.Write(AttemptIndexPath, CampaignAttemptIndexSerializer.Serialize(_attempts!));
+            AtomicUserFile.Write(AttemptIndexPath, AttemptIndexSerializer.Serialize(_attempts!));
         }
         catch (System.Exception ex)
         {

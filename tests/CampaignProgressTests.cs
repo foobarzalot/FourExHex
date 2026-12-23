@@ -131,9 +131,9 @@ public class CampaignProgressTests
 
         int changed = p.ReconcileWithAttempts(new[]
         {
-            new CampaignAttemptEntry(2, 100, 4, null),
-            new CampaignAttemptEntry(3, 100, 9, 1),
-            new CampaignAttemptEntry(4, 100, 2, null),
+            new AttemptEntry(2, 100, 4, null),
+            new AttemptEntry(3, 100, 9, 1),
+            new AttemptEntry(4, 100, 2, null),
         });
 
         Assert.Equal(1, changed);
@@ -148,8 +148,8 @@ public class CampaignProgressTests
     {
         var p = new CampaignProgress();
         p.MarkUnderway(2);
-        Assert.Equal(0, p.ReconcileWithAttempts(new[] { new CampaignAttemptEntry(2, 100, 4, null) }));
-        Assert.Equal(0, p.ReconcileWithAttempts(System.Array.Empty<CampaignAttemptEntry>()));
+        Assert.Equal(0, p.ReconcileWithAttempts(new[] { new AttemptEntry(2, 100, 4, null) }));
+        Assert.Equal(0, p.ReconcileWithAttempts(System.Array.Empty<AttemptEntry>()));
     }
 
     [Fact]
@@ -863,5 +863,37 @@ public class CampaignProgressTests
             Assert.Equal(human, CampaignProgress.HumanColorSlotForLevel(level));
             Assert.Contains(human, CampaignProgress.ActiveColorSlotsForLevel(level));
         }
+    }
+
+    // ── Characterization pins: the ladder's derived identity is frozen ──
+    // The baked winnable-seed table (CampaignSeeds) proves each level on
+    // exactly this mode / roster / terrain. Any refactor of the derivation
+    // cores must leave every value here byte-identical.
+
+    [Theory]
+    [InlineData(0, GameMode.Freeform, 10, 10, 0, 0, 0, "0,1,2,3,4,5", 0)]
+    [InlineData(17, GameMode.Freeform, 5, 10, 5, 90, 50, "0,1,2,3,4,5", 1)]
+    [InlineData(63, GameMode.Freeform, 5, 10, 5, 0, 0, "0,1,2,3,4,5", 1)]
+    [InlineData(64, GameMode.Freeform, 5, 0, 5, 90, 50, "0,1,2,3,5", 0)]
+    [InlineData(71, GameMode.RisingTides, 0, 0, 0, 75, 0, "0,1,3,4", 4)]
+    [InlineData(77, GameMode.VikingRaiders, 0, 0, 5, 95, 0, "0,1,2,3,4,5", 3)]
+    [InlineData(78, GameMode.FogOfWar, 10, 10, 0, 100, 75, "1,4,5", 1)]
+    [InlineData(130, GameMode.Freeform, 10, 0, 5, 90, 50, "0,1,2,3,4,5", 2)]
+    [InlineData(200, GameMode.FogOfWar, 0, 10, 5, 100, 75, "0,3,5", 5)]
+    [InlineData(255, GameMode.Freeform, 10, 0, 0, 100, 75, "0,1,2,3,4,5", 5)]
+    public void DerivedLevelIdentity_IsFrozen(
+        int level, GameMode mode, int trees, int mountains, int gold, int clumping,
+        int neutral, string activeSlots, int humanSlot)
+    {
+        MapGenOptions opts = CampaignProgress.MapGenOptionsForLevel(level);
+
+        Assert.Equal(mode, CampaignProgress.ModeForLevel(level));
+        Assert.Equal(trees, opts.TreeDensity);
+        Assert.Equal(mountains, opts.MountainDensity);
+        Assert.Equal(gold, opts.GoldDensity);
+        Assert.Equal(clumping, opts.ClumpingFactor);
+        Assert.Equal(neutral, opts.NeutralDensity);
+        Assert.Equal(activeSlots, string.Join(",", CampaignProgress.ActiveColorSlotsForLevel(level)));
+        Assert.Equal(humanSlot, CampaignProgress.HumanColorSlotForLevel(level));
     }
 }

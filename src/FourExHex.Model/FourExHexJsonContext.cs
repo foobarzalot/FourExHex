@@ -31,7 +31,8 @@ namespace FourExHex.Model;
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(SaveData))]
 [JsonSerializable(typeof(CampaignData))]
-[JsonSerializable(typeof(CampaignAttemptIndexData))]
+[JsonSerializable(typeof(AttemptIndexData))]
+[JsonSerializable(typeof(CalendarData))]
 [JsonSerializable(typeof(AchievementData))]
 [JsonSerializable(typeof(System.Collections.Generic.Dictionary<string, string>))]
 public partial class FourExHexJsonContext : JsonSerializerContext

@@ -58,6 +58,9 @@ public partial class MainMenuScene : Control
     /// to the refreshed ladder, not the landing buttons). Mirrors the
     /// <see cref="LoadRequest.Pending"/> cross-scene handoff pattern.</summary>
     public static bool OpenCampaignOnArrival;
+    /// <summary>The calendar twin of <see cref="OpenCampaignOnArrival"/>: set
+    /// by the ladder overlay's "Back to calendar" path.</summary>
+    public static bool OpenCalendarOnArrival;
 
     private readonly OptionButton[] _roleButtons = new OptionButton[GameSettings.PlayerConfig.Length];
     private readonly OptionButton[] _difficultyButtons = new OptionButton[GameSettings.PlayerConfig.Length];
@@ -74,12 +77,15 @@ public partial class MainMenuScene : Control
     private Control? _landingPanel;
     private Control? _playConfigPanel;
     private CampaignPanel? _campaignPanel;
+    private CalendarPanel? _calendarPanel;
     // The level "Play?" confirm sheet while it's open, so the
     // Escape handler can let the sheet consume Escape (cancel) instead of
     // backing out of the whole campaign ladder.
     private MapInfoSheet? _campaignSheet;
+    private MapInfoSheet? _calendarSheet;
     // Fresh per use like the sheet: its title names the level.
     private ConfirmModal? _campaignRestartConfirm;
+    private ConfirmModal? _calendarRestartConfirm;
     // New Game / Map Editor source chooser (New Map | Load …).
     private EscMenu? _sourceChooser;
     // Design (unscaled) size of the landing panel, recorded at build time so
@@ -89,6 +95,7 @@ public partial class MainMenuScene : Control
     // Orientation the campaign panel was last built for; a resize that
     // flips it rebuilds the panel 8 columns ↔ 16 columns (see FitPanels).
     private ScreenOrientation _campaignOrientation = ScreenOrientation.Landscape;
+    private ScreenOrientation _calendarOrientation = ScreenOrientation.Landscape;
     private SettingsPanel? _settingsPanel;
     private AchievementsPanel? _achievementsPanel;
     private Button? _landingResumeButton;
@@ -223,6 +230,9 @@ public partial class MainMenuScene : Control
         _campaignPanel = BuildCampaignPanel();
         AddChild(_campaignPanel);
 
+        _calendarPanel = BuildCalendarPanel();
+        AddChild(_calendarPanel);
+
         _settingsPanel = new SettingsPanel();
         AddChild(_settingsPanel);
 
@@ -258,6 +268,11 @@ public partial class MainMenuScene : Control
         {
             OpenCampaignOnArrival = false;
             ShowCampaign();
+        }
+        else if (OpenCalendarOnArrival)
+        {
+            OpenCalendarOnArrival = false;
+            ShowCalendar();
         }
         else
         {
@@ -315,6 +330,7 @@ public partial class MainMenuScene : Control
         RebuildLandingOnOrientationFlip(viewport);
         RebuildPlayConfigOnOrientationFlip(viewport);
         RebuildCampaignOnOrientationFlip(viewport);
+        RebuildCalendarOnOrientationFlip(viewport);
         // Portrait panels are fixed-size and ScaleToFit shrinks them to fit a
         // smaller viewport; the landscape "split hero" landing instead fills
         // the safe rect, so it only needs its insets refreshed.
@@ -390,6 +406,30 @@ public partial class MainMenuScene : Control
         MoveChild(_campaignPanel, treeIndex);
         _campaignPanel.Visible = wasVisible;
         if (wasVisible) _campaignPanel.Refresh();
+    }
+
+    /// <summary>Rebuild the calendar panel when a viewport resize flips the
+    /// orientation (header band + grid ↔ left rail + grid). All calendar
+    /// state lives in CalendarStore and the clock, so a rebuild loses nothing.</summary>
+    private void RebuildCalendarOnOrientationFlip(Vector2 viewport)
+    {
+        if (_calendarPanel == null) return;
+        ScreenOrientation next = ScreenLayout.Resolve(viewport.X, viewport.Y);
+        if (next == _calendarOrientation) return;
+        Log.Debug(Log.LogCategory.Calendar,
+            $"MainMenu: orientation flip {_calendarOrientation} -> {next}; rebuilding calendar panel");
+
+        bool wasVisible = _calendarPanel.Visible;
+        CalendarPanel old = _calendarPanel;
+        int treeIndex = old.GetIndex();
+        old.Visible = false;
+        old.QueueFree();
+
+        _calendarPanel = BuildCalendarPanel();
+        AddChild(_calendarPanel);
+        MoveChild(_calendarPanel, treeIndex);
+        _calendarPanel.Visible = wasVisible;
+        if (wasVisible) _calendarPanel.Refresh();
     }
 
     /// <summary>Rebuild the play-config panel when a viewport resize flips
@@ -1383,12 +1423,200 @@ public partial class MainMenuScene : Control
     {
         if (_landingPanel != null) _landingPanel.Visible = false;
         if (_playConfigPanel != null) _playConfigPanel.Visible = false;
+        if (_calendarPanel != null) _calendarPanel.Visible = false;
         if (_campaignPanel != null)
         {
             _campaignPanel.Refresh();
             _campaignPanel.Visible = true;
         }
         Log.Info(Log.LogCategory.Campaign, "MainMenu: campaign screen opened");
+    }
+
+    /// <summary>Build the calendar screen for the current orientation and
+    /// wire its navigation. Hidden until <see cref="ShowCalendar"/>.</summary>
+    private CalendarPanel BuildCalendarPanel()
+    {
+        Vector2 viewportSize = GetViewportRect().Size;
+        _calendarOrientation = ScreenLayout.Resolve(viewportSize.X, viewportSize.Y);
+        var panel = new CalendarPanel(_calendarOrientation, viewportSize) { Visible = false };
+        panel.BackPressed += ShowLanding;
+        panel.DayTapped += OnCalendarDayTapped;
+        return panel;
+    }
+
+    private void OnCalendarPressed()
+    {
+        ShowCalendar();
+    }
+
+    private void ShowCalendar()
+    {
+        if (_landingPanel != null) _landingPanel.Visible = false;
+        if (_playConfigPanel != null) _playConfigPanel.Visible = false;
+        if (_campaignPanel != null) _campaignPanel.Visible = false;
+        if (_calendarPanel != null)
+        {
+            _calendarPanel.Refresh();
+            _calendarPanel.Visible = true;
+        }
+        Log.Info(Log.LogCategory.Calendar, "MainMenu: calendar screen opened");
+    }
+
+    /// <summary>Tap on a calendar day: open the confirmation sheet (date,
+    /// status, board preview) whose actions follow the day's stored attempt,
+    /// exactly as <see cref="OnCampaignLevelTapped"/> does for a level.
+    /// Swipes and the arrow keys step the sheet by day, never past today.</summary>
+    private void OnCalendarDayTapped(System.DateOnly date)
+    {
+        System.DateOnly today = CalendarClock.Today();
+        System.DateOnly shown = date;
+        var states = new System.Collections.Generic.Dictionary<System.DateOnly, (CampaignAttemptKind Kind, bool CanReplay)>();
+        MapInfoSheet sheet = CalendarConfirmSheet.Create(
+            date, today,
+            inputFor: target =>
+            {
+                var buttons = BuildCalendarSheetActions(target, out CampaignAttemptKind kind, out bool canReplay);
+                states[target] = (kind, canReplay);
+                LogCalendarSheetState(target, peek: target != shown, kind, canReplay);
+                return new CalendarConfirmSheet.DayInput(buttons, kind);
+            },
+            canPage: () => _calendarRestartConfirm is not { IsOpen: true },
+            stepped: (from, to, via) =>
+            {
+                shown = to;
+                Log.Info(Log.LogCategory.Calendar,
+                    $"[calendar] sheet date={CalendarDay.LabelFor(from)} -> " +
+                    $"step {(to > from ? "next" : "prev")} via {via}");
+                (CampaignAttemptKind kind, bool canReplay) = states[to];
+                LogCalendarSheetState(to, peek: false, kind, canReplay);
+            });
+        _calendarSheet = sheet;
+        sheet.Canceled += () =>
+        {
+            Log.Info(Log.LogCategory.Calendar,
+                $"[calendar] sheet date={CalendarDay.LabelFor(System.DateOnly.FromDayNumber(sheet.PageIndex))} -> cancel");
+            _calendarSheet = null;
+            sheet.QueueFree();
+        };
+        AddChild(sheet);
+        sheet.Open();
+    }
+
+    /// <summary>A day's sheet buttons, from its stored attempt.</summary>
+    private System.Collections.Generic.IReadOnlyList<MapInfoSheet.SheetAction> BuildCalendarSheetActions(
+        System.DateOnly date, out CampaignAttemptKind attemptKind, out bool canReplay)
+    {
+        string label = CalendarDay.LabelFor(date);
+        LoadedSave? attempt = CalendarStore.LoadAttempt(date);
+        CampaignAttemptKind kind = CampaignAttempts.Classify(attempt);
+        attemptKind = kind;
+        canReplay = attempt != null && CampaignAttempts.CanReplay(attempt);
+
+        var buttons = new System.Collections.Generic.List<MapInfoSheet.SheetAction>();
+        foreach (CampaignSheetAction action in CampaignSheetActions.For(kind, canReplay))
+        {
+            buttons.Add(action switch
+            {
+                CampaignSheetAction.Continue => new MapInfoSheet.SheetAction(
+                    Strings.Get(StringKeys.HudButtonContinue),
+                    () => ContinueCalendarAttempt(date, attempt!, watchReplay: false)),
+                CampaignSheetAction.WatchReplay => new MapInfoSheet.SheetAction(
+                    Strings.Get(StringKeys.HudButtonReplay),
+                    () => ContinueCalendarAttempt(date, attempt!, watchReplay: true)),
+                CampaignSheetAction.Restart => new MapInfoSheet.SheetAction(
+                    Strings.Get(StringKeys.PauseRestart),
+                    () => RestartCalendarDay(date, kind),
+                    KeepOpen: CampaignSheetActions.RestartNeedsConfirm(kind)),
+                _ => new MapInfoSheet.SheetAction(
+                    Strings.Get(StringKeys.ButtonPlay),
+                    () =>
+                    {
+                        Log.Info(Log.LogCategory.Calendar, $"[calendar] sheet date={label} -> play");
+                        LaunchCalendarDay(date);
+                    }),
+            });
+        }
+        return buttons;
+    }
+
+    [System.Diagnostics.Conditional("FOUREXHEX_LOGGING")]
+    private static void LogCalendarSheetState(
+        System.DateOnly date, bool peek, CampaignAttemptKind kind, bool canReplay)
+    {
+        string line =
+            $"[calendar] sheet date={CalendarDay.LabelFor(date)} state={kind} " +
+            $"actions=[{string.Join(",", CampaignSheetActions.For(kind, canReplay))}] " +
+            $"preview={(CampaignSheetActions.PreviewsAttempt(kind) ? "attempt" : "start")}";
+        if (peek) Log.Debug(Log.LogCategory.Calendar, line + " (peek)");
+        else Log.Info(Log.LogCategory.Calendar, line);
+    }
+
+    /// <summary>Open a stored calendar attempt: resume it (Continue) or play
+    /// it back (Watch Replay). The save's own roster and seed drive the game;
+    /// the date rides in the save, so <c>Main</c> restores it. No
+    /// <see cref="GameSettings.AdoptRosterFrom"/>.</summary>
+    private void ContinueCalendarAttempt(System.DateOnly date, LoadedSave attempt, bool watchReplay)
+    {
+        Log.Info(Log.LogCategory.Calendar,
+            $"[calendar] sheet date={CalendarDay.LabelFor(date)} -> " +
+            (watchReplay ? "replay" : "continue") +
+            $" (turn {attempt.State.Turns.TurnNumber})");
+        LoadRequest.Pending = attempt;
+        LoadRequest.WatchReplay = watchReplay;
+        GameSettings.MasterSeed = attempt.MasterSeed;
+        GameSettings.CalendarDate = date;
+        GameSettings.CampaignLevel = null;
+        GetTree().ChangeSceneToFile("res://scenes/main.tscn");
+    }
+
+    /// <summary>Restart from the sheet: confirm first when it would discard a
+    /// game in progress. The discard itself happens in <see cref="CalendarStore.PrepareLaunch"/>.</summary>
+    private void RestartCalendarDay(System.DateOnly date, CampaignAttemptKind kind)
+    {
+        string label = CalendarDay.LabelFor(date);
+        if (!CampaignSheetActions.RestartNeedsConfirm(kind))
+        {
+            Log.Info(Log.LogCategory.Calendar, $"[calendar] sheet date={label} -> restart");
+            LaunchCalendarDay(date);
+            return;
+        }
+        Log.Info(Log.LogCategory.Calendar, $"[calendar] sheet date={label} -> restart-confirm");
+        var confirm = new ConfirmModal(
+            Strings.Get(StringKeys.CalendarRestartTitle, ("date", CalendarSession.ShortDate(date))),
+            Strings.Get(StringKeys.CalendarRestartBody),
+            Strings.Get(StringKeys.PauseRestart));
+        _calendarRestartConfirm = confirm;
+        confirm.Confirmed += () =>
+        {
+            Log.Info(Log.LogCategory.Calendar, $"[calendar] restart date={label} confirmed");
+            DismissCalendarRestartConfirm();
+            _calendarSheet?.Close();
+            LaunchCalendarDay(date);
+        };
+        confirm.Canceled += () =>
+        {
+            Log.Info(Log.LogCategory.Calendar, $"[calendar] restart date={label} cancelled -> sheet");
+            DismissCalendarRestartConfirm();
+        };
+        AddChild(confirm);
+        confirm.Open();
+    }
+
+    private void DismissCalendarRestartConfirm()
+    {
+        ConfirmModal? confirm = _calendarRestartConfirm;
+        _calendarRestartConfirm = null;
+        if (confirm == null) return;
+        confirm.Close();
+        confirm.QueueFree();
+    }
+
+    /// <summary>Launch a calendar day: <see cref="CalendarStore.PrepareLaunch"/>
+    /// pins the seed, clears the campaign pointer, and marks the day underway.</summary>
+    private void LaunchCalendarDay(System.DateOnly date)
+    {
+        CalendarStore.PrepareLaunch(date);
+        GetTree().ChangeSceneToFile("res://scenes/main.tscn");
     }
 
     /// <summary>Tap on a campaign hex: open the confirmation sheet
@@ -1563,7 +1791,8 @@ public partial class MainMenuScene : Control
         System.Collections.Generic.IReadOnlyList<SaveSlotInfo> slots) =>
         ResumeTarget.Pick(
             slots.FirstOrDefault(s => s.IsAutosave)?.SavedAtUnix,
-            CampaignStore.AttemptIndex.Entries);
+            CampaignStore.AttemptIndex.Entries,
+            CalendarStore.AttemptIndex.Entries);
 
     /// <summary>Launch a campaign level: <see cref="CampaignStore.PrepareLaunch"/>
     /// pins the seed, locks the roster, and marks the level attempted
@@ -1579,6 +1808,7 @@ public partial class MainMenuScene : Control
         if (_landingPanel != null) _landingPanel.Visible = true;
         if (_playConfigPanel != null) _playConfigPanel.Visible = false;
         if (_campaignPanel != null) _campaignPanel.Visible = false;
+        if (_calendarPanel != null) _calendarPanel.Visible = false;
         // Re-check save-driven button states on every return to landing
         // so a save that landed in the meantime would unblock them. One
         // ListSlots() call drives both gates.
@@ -1903,6 +2133,8 @@ public partial class MainMenuScene : Control
         && !(_quitConfirmModal?.IsOpen ?? false)
         && !(_campaignSheet?.IsOpen ?? false)
         && !(_campaignRestartConfirm?.IsOpen ?? false)
+        && !(_calendarSheet?.IsOpen ?? false)
+        && !(_calendarRestartConfirm?.IsOpen ?? false)
         && !(_sourceChooser?.IsOpen ?? false)
         && !(_mapGenSettingsPanel?.IsOpen ?? false)
         && !(_loadDialog?.Visible ?? false);
@@ -2025,12 +2257,14 @@ public partial class MainMenuScene : Control
         // Start Game source chooser, ordered fewest-decisions-first: the
         // campaign ladder, straight into a default game, a configured fresh
         // game, then a saved starting map.
-        Log.Info(Log.LogCategory.Input, "MainMenu: Start Game → source chooser (5 options)");
+        Log.Info(Log.LogCategory.Input, "MainMenu: Start Game → source chooser (6 options)");
         _sourceChooser?.Show(Strings.Get(StringKeys.MenuPlayGame), new[]
         {
             // Campaign leads: 256 fixed-seed levels with persistent progress,
             // the long-horizon way into a game.
             new EscMenu.Option(Strings.Get(StringKeys.MenuCampaign), OnCampaignPressed),
+            // Calendar: one shared level per day, everyone on the same board.
+            new EscMenu.Option(Strings.Get(StringKeys.MenuCalendar), OnCalendarPressed),
             new EscMenu.Option(Strings.Get(StringKeys.MenuQuickPlay), OnQuickPlay),
             // Game mode (Freeform / Rising Tides) is chosen on the
             // Configure Game player-setup page, not here — it's part of game
@@ -2057,6 +2291,7 @@ public partial class MainMenuScene : Control
     private void OnQuickPlay()
     {
         GameSettings.CampaignLevel = null; // freeform — no campaign result recorded
+        GameSettings.CalendarDate = null;
         GameSettings.Mode = GameMode.Freeform; // Quick Play is always basic freeform
         // Set the roster explicitly so prior session / campaign / load state
         // can't leak in: Red human, the rest Computer, all Soldier.
@@ -2339,6 +2574,8 @@ public partial class MainMenuScene : Control
                 null => "none",
                 { IsAutosave: true } => "autosave",
                 { CampaignLevel: int lv } => $"campaign level {CampaignProgress.LabelFor(lv)}",
+                { CalendarDate: System.DateOnly d } => $"calendar {CalendarDay.LabelFor(d)}",
+                _ => "?",
             }));
         if (target is { CampaignLevel: int level })
         {
@@ -2350,6 +2587,15 @@ public partial class MainMenuScene : Control
             }
             // The file vanished under the index: fall through to the
             // autosave, and re-gate below if that fails too.
+        }
+        if (target is { CalendarDate: System.DateOnly day })
+        {
+            LoadedSave? attempt = CalendarStore.LoadAttempt(day);
+            if (attempt != null)
+            {
+                ContinueCalendarAttempt(day, attempt, watchReplay: false);
+                return;
+            }
         }
         Log.Info(Log.LogCategory.Input, "MainMenu Resume pressed — loading autosave.");
         try
@@ -2421,6 +2667,18 @@ public partial class MainMenuScene : Control
             _campaignSheet.CloseAsCancel();
             return;
         }
+        if (_calendarRestartConfirm is { IsOpen: true })
+        {
+            Log.Debug(Log.LogCategory.Input, "[back] cancel calendar restart confirm");
+            DismissCalendarRestartConfirm();
+            return;
+        }
+        if (_calendarSheet is { IsOpen: true })
+        {
+            Log.Debug(Log.LogCategory.Input, "[back] cancel calendar sheet");
+            _calendarSheet.CloseAsCancel();
+            return;
+        }
         if (_sourceChooser is { IsOpen: true })
         {
             Log.Debug(Log.LogCategory.Input, "[back] close source chooser");
@@ -2456,6 +2714,12 @@ public partial class MainMenuScene : Control
             ShowLanding();
             return;
         }
+        if (_calendarPanel is { Visible: true })
+        {
+            Log.Debug(Log.LogCategory.Input, "[back] calendar → landing");
+            ShowLanding();
+            return;
+        }
 
         // Landing root: Android convention — back exits the app outright
         // (what the engine's quit_on_go_back default did before this
@@ -2488,6 +2752,8 @@ public partial class MainMenuScene : Control
         // open — don't also back out of the ladder underneath it.
         if (_campaignSheet != null && _campaignSheet.IsOpen) return;
         if (_campaignRestartConfirm != null && _campaignRestartConfirm.IsOpen) return;
+        if (_calendarSheet != null && _calendarSheet.IsOpen) return;
+        if (_calendarRestartConfirm != null && _calendarRestartConfirm.IsOpen) return;
 
         // The New Game / Map Editor source chooser owns its own Escape while
         // open.
@@ -2503,6 +2769,16 @@ public partial class MainMenuScene : Control
         // Campaign ladder: Escape backs out to the landing menu (mirrors the
         // panel's Back button).
         if (_campaignPanel != null && _campaignPanel.Visible)
+        {
+            if (keyEvent.Keycode == Key.Escape && !keyEvent.Echo)
+            {
+                ShowLanding();
+                GetViewport()?.SetInputAsHandled();
+            }
+            return;
+        }
+        // Calendar: Escape backs out to the landing menu likewise.
+        if (_calendarPanel != null && _calendarPanel.Visible)
         {
             if (keyEvent.Keycode == Key.Escape && !keyEvent.Echo)
             {
@@ -2581,6 +2857,7 @@ public partial class MainMenuScene : Control
         // Freeform games never record campaign results — clear any
         // leftover campaign context from a prior launch.
         GameSettings.CampaignLevel = null;
+        GameSettings.CalendarDate = null;
 
         // Persist the dropdown selections — kinds and per-slot difficulty
         // always come from this panel (saved maps don't carry per-color

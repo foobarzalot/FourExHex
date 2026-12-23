@@ -2199,17 +2199,29 @@ public partial class HudView : OrientationHud, IHudView
     // Main-facing like NewGameClicked / MainMenuClicked — not part of the
     // controller's IHudView contract, so GameController stays untouched.
 
-    public event Action? CampaignBackClicked;
+    public event Action? LadderBackClicked;
 
-    /// <summary>Campaign level this game was launched from, or null for
-    /// freeform games. Set by <see cref="Main"/> at startup; selects the
-    /// campaign variant of the victory overlay when the human wins.</summary>
-    private int? _campaignLevel;
+    /// <summary>The ladder (campaign level / calendar day) this game plays,
+    /// as the overlay's won line + running total, or null for every other
+    /// game. Set by <see cref="Main"/> via a <see cref="LadderSession"/> at
+    /// startup; selects the ladder variant of the victory overlay when the
+    /// human wins.</summary>
+    private Func<(string Title, string Subtitle)>? _ladderWinContent;
     private Control _campaignVictoryOverlay = null!;
     private Label _campaignVictoryLabel = null!;
+    private Label _campaignVictoryEyebrow = null!;
     private Label _campaignVictorySubtitle = null!;
+    private Button _campaignBackButton = null!;
 
-    public void SetCampaignLevel(int level) => _campaignLevel = level;
+    /// <summary>Arm the ladder victory overlay: its eyebrow ("CAMPAIGN" /
+    /// "CALENDAR"), the back button's label, and the won-line + total
+    /// content read when the overlay is shown (after the store recorded the win).</summary>
+    public void SetLadderOverlay(string eyebrow, string backLabel, Func<(string Title, string Subtitle)> winContent)
+    {
+        _ladderWinContent = winContent;
+        _campaignVictoryEyebrow.Text = eyebrow;
+        _campaignBackButton.Text = backLabel;
+    }
 
     /// <summary>
     /// Build the campaign variant of the victory overlay: "Level XX — won"
@@ -2221,9 +2233,9 @@ public partial class HudView : OrientationHud, IHudView
     /// </summary>
     private void BuildCampaignVictoryOverlay()
     {
-        (Control overlay, Label title, Button[] buttons, Label _) = BuildEndgameOverlay(
-            eyebrowText: Strings.Get(StringKeys.HudOverlayCampaignEyebrow),
-            titleText: "",  // always set to the level-won line by Refresh
+        (Control overlay, Label title, Button[] buttons, Label eyebrow) = BuildEndgameOverlay(
+            eyebrowText: Strings.Get(StringKeys.HudOverlayCampaignEyebrow),  // re-set per ladder by SetLadderOverlay
+            titleText: "",  // always set to the won line by Refresh
             titleFontSize: 52,
             designWidth: 580f,
             buttonMinWidth: 150f,
@@ -2234,10 +2246,12 @@ public partial class HudView : OrientationHud, IHudView
                     Log.Debug(Log.LogCategory.Campaign, "[HudView] campaign Replay clicked");
                     ReplayClicked?.Invoke();
                 }),
-                (Strings.Get(StringKeys.HudButtonBackToCampaign), () => CampaignBackClicked?.Invoke()),
+                (Strings.Get(StringKeys.HudButtonBackToCampaign), () => LadderBackClicked?.Invoke()),
             });
         _campaignVictoryOverlay = overlay;
         _campaignVictoryLabel = title;
+        _campaignVictoryEyebrow = eyebrow;
+        _campaignBackButton = buttons[1];
         _campaignReplayButton = buttons[0];
         _campaignReplayButton.Disabled = true;  // gated by SetReplayAvailable
 
@@ -2979,24 +2993,20 @@ public partial class HudView : OrientationHud, IHudView
                 _aiWonOverlay.Visible = false;
                 _campaignVictoryOverlay.Visible = false;
             }
-            else if (_campaignLevel is int level && winner?.Kind == PlayerKind.Human)
+            else if (_ladderWinContent != null && winner?.Kind == PlayerKind.Human)
             {
-                // Campaign win: level result + updated ladder total. The
-                // store is already updated (Main marks the win on
-                // GameEnded, before this Refresh runs).
-                CampaignProgress progress = CampaignStore.Progress;
-                _campaignVictoryLabel.Text = Strings.Get(StringKeys.HudCampaignLevelWon,
-                    ("level", CampaignProgress.LabelFor(level)));
-                _campaignVictorySubtitle.Text = Strings.Get(StringKeys.HudCampaignProgress,
-                    ("won", progress.WonCount.ToString()),
-                    ("total", CampaignProgress.LevelCount.ToString()));
+                // Ladder win (campaign level / calendar day): won line +
+                // updated total. The store is already updated (Main marks
+                // the win on GameEnded, before this Refresh runs).
+                (string wonTitle, string wonSubtitle) = _ladderWinContent();
+                _campaignVictoryLabel.Text = wonTitle;
+                _campaignVictorySubtitle.Text = wonSubtitle;
                 _campaignVictoryOverlay.Visible = true;
                 _victoryOverlay.Visible = false;
                 _aiWonOverlay.Visible = false;
                 _vikingsConqueredOverlay.Visible = false;
                 Log.Debug(Log.LogCategory.Campaign,
-                    $"HudView: campaign victory overlay shown for level " +
-                    $"{CampaignProgress.LabelFor(level)} ({progress.WonCount} won)");
+                    $"HudView: ladder victory overlay shown — \"{wonTitle}\" / \"{wonSubtitle}\"");
             }
             else
             {

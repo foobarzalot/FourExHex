@@ -77,14 +77,12 @@ public sealed class CampaignProgress
 
     /// <summary>Mark a level launched (Untried | Lost → Underway). Won is
     /// terminal and stays Won. Returns true iff the status changed (caller saves).</summary>
-    public bool MarkUnderway(int level) =>
-        Transition(level, CampaignLevelStatus.Underway, CampaignLevelStatus.Untried, CampaignLevelStatus.Lost);
+    public bool MarkUnderway(int level) => Apply(level, LevelStatusRules.Launched);
 
     /// <summary>Mark a level's game ended without a human win
     /// (Untried | Underway → Lost). Won is terminal and stays Won. Returns
     /// true iff the status changed (caller saves).</summary>
-    public bool MarkLost(int level) =>
-        Transition(level, CampaignLevelStatus.Lost, CampaignLevelStatus.Untried, CampaignLevelStatus.Underway);
+    public bool MarkLost(int level) => Apply(level, LevelStatusRules.Lost);
 
     /// <summary>
     /// Bring the ladder in line with the stored attempts: a level marked
@@ -94,38 +92,32 @@ public sealed class CampaignProgress
     /// Won is terminal. Returns the number of levels changed (caller saves
     /// when non-zero).
     /// </summary>
-    public int ReconcileWithAttempts(IEnumerable<CampaignAttemptEntry> attempts)
+    public int ReconcileWithAttempts(IEnumerable<AttemptEntry> attempts)
     {
         int changed = 0;
-        foreach (CampaignAttemptEntry attempt in attempts)
+        foreach (AttemptEntry attempt in attempts)
         {
             if (attempt.IsFinished) continue;
-            if (attempt.Level < 0 || attempt.Level >= LevelCount) continue;
-            if (_statuses[attempt.Level] != CampaignLevelStatus.Lost) continue;
-            _statuses[attempt.Level] = CampaignLevelStatus.Underway;
+            if (!CampaignAttempts.IsValidLevel(attempt.Key)) continue;
+            if (_statuses[attempt.Key] != CampaignLevelStatus.Lost) continue;
+            _statuses[attempt.Key] = CampaignLevelStatus.Underway;
             changed++;
         }
         return changed;
     }
 
-    private bool Transition(int level, CampaignLevelStatus to, CampaignLevelStatus fromA, CampaignLevelStatus fromB)
+    private bool Apply(int level, Func<CampaignLevelStatus, CampaignLevelStatus?> rule)
     {
         ValidateLevel(level);
-        CampaignLevelStatus current = _statuses[level];
-        if (current != fromA && current != fromB) return false;
-        _statuses[level] = to;
+        CampaignLevelStatus? next = rule(_statuses[level]);
+        if (next == null) return false;
+        _statuses[level] = next.Value;
         return true;
     }
 
     /// <summary>Mark a level won (terminal). Returns true iff the status
     /// changed (caller saves).</summary>
-    public bool MarkWon(int level)
-    {
-        ValidateLevel(level);
-        if (_statuses[level] == CampaignLevelStatus.Won) return false;
-        _statuses[level] = CampaignLevelStatus.Won;
-        return true;
-    }
+    public bool MarkWon(int level) => Apply(level, LevelStatusRules.Won);
 
     /// <summary>Total levels won, for the «won» / 256 header stat.</summary>
     public int WonCount
@@ -209,20 +201,8 @@ public sealed class CampaignProgress
     }
 
     /// <summary>Exact number of levels each complication mode gets in every
-    /// Soldier+ tier. The rotation size times this must stay ≤
-    /// <see cref="TierSize"/>.</summary>
-    public const int ComplicationLevelsPerModePerTier = 6;
-
-    // The campaign complication rotation. Modes are assigned as consecutive
-    // ComplicationLevelsPerModePerTier-sized slices of a tier-seeded shuffle,
-    // so appending a future mode here consumes the next slice and never moves
-    // existing assignments (their baked winnable seeds stay valid).
-    private static readonly GameMode[] ComplicationModes =
-    {
-        GameMode.RisingTides,
-        GameMode.FogOfWar,
-        GameMode.VikingRaiders,
-    };
+    /// Soldier+ tier (<see cref="LevelDerivation.ComplicationLevelsPerModePerTier"/>).</summary>
+    public const int ComplicationLevelsPerModePerTier = LevelDerivation.ComplicationLevelsPerModePerTier;
 
     /// <summary>Game mode for a campaign level. Complication modes are
     /// later-game challenges: never in the Recruit tier, and every Soldier+
@@ -232,7 +212,7 @@ public sealed class CampaignProgress
     /// sliced per mode, with a magic offset distinct from the map-gen
     /// (2671/40503), roster (6151/24593) and slot-hash draws so it doesn't
     /// track them. Integer-only (no floats — Model rule).</summary>
-    public static GameMode ModeForLevel(int level) => ModeForLevel(level, ComplicationModes);
+    public static GameMode ModeForLevel(int level) => ModeForLevel(level, LevelDerivation.ComplicationModes);
 
     /// <summary>Rotation-explicit overload backing <see cref="ModeForLevel(int)"/>.
     /// Public so tests can pin extension-stability: because modes take
@@ -243,9 +223,8 @@ public sealed class CampaignProgress
         ValidateLevel(level);
         if (DifficultyForLevel(level) < Difficulty.Soldier) return GameMode.Freeform;
         int tier = level / TierSize;
-        int slot = ShuffledPositionInTier(tier, level - tier * TierSize)
-            / ComplicationLevelsPerModePerTier;
-        return slot < rotation.Count ? rotation[slot] : GameMode.Freeform;
+        return LevelDerivation.ModeForSlot(
+            ShuffledPositionInTier(tier, level - tier * TierSize), rotation);
     }
 
     /// <summary>Position of a tier-relative level offset in the tier's
@@ -264,84 +243,18 @@ public sealed class CampaignProgress
         return Array.IndexOf(order, offset);
     }
 
-    // Per-level map-generation densities. Each campaign level
-    // gets a fixed, reproducible tree/mountain/gold mix derived from the level
-    // number — independent of the freeform New Game steppers and varied across
-    // the ladder. Mountains/gold keep the present/absent odds and use a single
-    // "on" density; trees vary across a small set so forest cover is part of a
-    // level's identity too.
-    private const int CampaignMountainChance = 55; // %; mountains slightly common
-    private const int CampaignGoldChance = 45;     // %; gold the rarer prize
-    private const int CampaignMountainOnDensity = 10; // % of land when mountains present
-    private const int CampaignGoldOnDensity = 5;      // % of land when gold present
-
-    /// <summary>Minimum territory clumping for a Viking Raiders campaign level.
-    /// Fragmented starts are near-unwinnable in that mode (10-game all-AI
-    /// probes: AI survival ~20% at clumping ≤75, ~80% at ≥90 — every fragment
-    /// is coastline, so raiders eat the board).</summary>
-    private const int VikingMinClumpingFactor = 90;
-
-    /// <summary>Territory clumping for a Fog of War campaign level. Fog plays
-    /// best as one compact blob per player exploring fogged unclaimed ground,
-    /// so fog levels ignore the drawn clumping entirely and lock to 100 —
-    /// which also pins every one of them to the top of
-    /// <see cref="NeutralForClumping"/> (75% unclaimed).</summary>
-    private const int FogClumpingFactor = 100;
-
-    /// <summary>The clumping→unclaimed coupling for campaign levels: unclaimed
-    /// (neutral) land plays well only with few, large territories, so the
-    /// unclaimed share is a pure function of the final clumping stop — no rng
-    /// draw of its own — and stops below 90 get none.</summary>
-    private static int NeutralForClumping(int clumping) => clumping switch
-    {
-        90 => 50,
-        95 => 60,
-        100 => 75,
-        _ => 0,
-    };
-
     /// <summary>The tree/mountain/gold/unclaimed densities and territory clumping for a
-    /// campaign level. Deterministic — same level always yields the same
+    /// campaign level — <see cref="LevelDerivation.DrawMapGenOptions"/> on a
+    /// per-level rng. Deterministic — same level always yields the same
     /// options — and decorrelated from both the freeform steppers and the map seed, so a
-    /// level's terrain is a fixed part of its identity. Mountains/gold are present at
-    /// fixed odds (and a fixed density when present); trees vary across {0, 5, 10}% of
-    /// land; clumping is drawn from the shared nonlinear stop set so each level's
-    /// sparse↔clumped feel is part of its identity too — except Viking Raiders levels,
-    /// whose draw clamps to ≥<see cref="VikingMinClumpingFactor"/>, and Fog of War
-    /// levels, which lock to <see cref="FogClumpingFactor"/>. Freeform and Fog of War levels then derive
-    /// their unclaimed share from the final clumping via
-    /// <see cref="NeutralForClumping"/>; the other complication modes never get any.</summary>
+    /// level's terrain is a fixed part of its identity.</summary>
     public static MapGenOptions MapGenOptionsForLevel(int level)
     {
         ValidateLevel(level);
-        // Deterministic per-level draw, offset off the level number so it doesn't
-        // track the map seed (= level). Sequential draws give independent
-        // mountain/gold/tree/clumping values. Integer-only (no floats — Model rule).
-        // The clumping draw goes last so adding it leaves the existing
-        // mountain/gold/tree values for every level byte-unchanged.
-        var rng = new DeterministicRng(unchecked(level * 2671 + 40503));
-        int mountains = rng.NextBounded(100) < CampaignMountainChance ? CampaignMountainOnDensity : 0;
-        int gold = rng.NextBounded(100) < CampaignGoldChance ? CampaignGoldOnDensity : 0;
-        int trees = 5 * rng.NextBounded(0, 3); // {0, 5, 10}
-        int clumping = MapGenOptions.ClumpingFactorStops[
-            rng.NextBounded(MapGenOptions.ClumpingFactorStops.Length)];
-        // The clamps stay after the full draw so unclamped levels are
-        // byte-unchanged and 90/95/100 remain legal stop values.
-        GameMode mode = ModeForLevel(level);
-        if (mode == GameMode.VikingRaiders)
-        {
-            clumping = Math.Max(clumping, VikingMinClumpingFactor);
-        }
-        if (mode == GameMode.FogOfWar)
-        {
-            clumping = FogClumpingFactor;
-        }
-        int neutral = mode == GameMode.Freeform || mode == GameMode.FogOfWar
-            ? NeutralForClumping(clumping)
-            : 0;
-        return new MapGenOptions(
-            TreeDensity: trees, MountainDensity: mountains, GoldDensity: gold,
-            ClumpingFactor: clumping, NeutralDensity: neutral);
+        // Per-level rng offset off the level number so it doesn't track the
+        // map seed (= level) or the roster draw.
+        return LevelDerivation.DrawMapGenOptions(
+            new DeterministicRng(unchecked(level * 2671 + 40503)), ModeForLevel(level));
     }
 
     /// <summary>Which roster slot the human occupies for a campaign level.
@@ -409,29 +322,13 @@ public sealed class CampaignProgress
     private static DeterministicRng RosterRng(int level) =>
         new DeterministicRng(unchecked(level * 6151 + 24593));
 
-    /// <summary>The level's weighted player-count draw, before the
-    /// <see cref="MinPlayers"/> re-apportionment: weight a count of c by (c-1),
-    /// so 6 is the plurality, then 5, 4, 3, with 2 the least likely. Total
-    /// weight = sum(1..slotCount-1) = slotCount*(slotCount-1)/2 (= 15 for 6).
-    /// It is the roster rng's first draw, so <see cref="ComputeRoster"/> reads
-    /// it straight off the shared stream. Integer-only (no floats — Model
-    /// rule).</summary>
+    /// <summary>The level's weighted player-count draw
+    /// (<see cref="LevelDerivation.RawPlayerCountDraw"/>), before the
+    /// <see cref="MinPlayers"/> re-apportionment. It is the roster rng's first
+    /// draw, so <see cref="ComputeRoster"/> reads it straight off the shared
+    /// stream.</summary>
     private static int RawPlayerCountDraw(int level) =>
-        RawPlayerCountDraw(RosterRng(level));
-
-    private static int RawPlayerCountDraw(DeterministicRng rng)
-    {
-        int slotCount = GameSettings.PlayerConfig.Length; // 6
-        int totalWeight = slotCount * (slotCount - 1) / 2;
-        int draw = rng.NextBounded(totalWeight);
-        int acc = 0;
-        for (int c = slotCount; c >= 2; c--)
-        {
-            acc += c - 1;
-            if (draw < acc) return c;
-        }
-        return 2;
-    }
+        LevelDerivation.RawPlayerCountDraw(RosterRng(level));
 
     /// <summary>Rank of a level among the ladder's two-drawing levels (0 for
     /// the lowest such level), which deals them their replacement sizes in
@@ -453,9 +350,8 @@ public sealed class CampaignProgress
     /// in a fixed order so the stream never shifts.</summary>
     private static (int[] ActiveSlots, int HumanSlot) ComputeRoster(int level)
     {
-        int slotCount = GameSettings.PlayerConfig.Length; // 6
         DeterministicRng rng = RosterRng(level);
-        int count = RawPlayerCountDraw(rng);
+        int count = LevelDerivation.RawPlayerCountDraw(rng);
 
         // The weighted draw can land on 2, a size the ladder does not field
         // (see MinPlayers). Those levels are dealt the four legal sizes in
@@ -469,20 +365,7 @@ public sealed class CampaignProgress
             count = MinPlayers + TwoDrawOrdinal(level) % RosterSizeCount;
         }
 
-        // Fisher–Yates shuffle of the slot indices, take the first `count`, sort
-        // ascending so the roster order (and thus map-gen owner assignment) is
-        // canonical and stable.
-        int[] order = new int[slotCount];
-        for (int i = 0; i < slotCount; i++) order[i] = i;
-        for (int i = slotCount - 1; i > 0; i--)
-        {
-            int j = rng.NextBounded(i + 1);
-            (order[i], order[j]) = (order[j], order[i]);
-        }
-        int[] active = new int[count];
-        Array.Copy(order, active, count);
-        Array.Sort(active);
-
+        int[] active = LevelDerivation.DrawActiveSlots(rng, count);
         int humanSlot = active[HumanSlotForLevel(level, count)];
         return (active, humanSlot);
     }

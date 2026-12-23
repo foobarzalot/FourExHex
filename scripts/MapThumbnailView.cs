@@ -193,6 +193,19 @@ public partial class MapThumbnailView : Control
             label, token);
     }
 
+    /// <summary>Preview a calendar day's stored attempt — the same fresh read
+    /// as <see cref="RequestCampaignAttempt"/>, via <see cref="CalendarStore.LoadAttempt"/>.</summary>
+    public void RequestCalendarAttempt(System.DateOnly date)
+    {
+        int token = ++_renderToken;
+        string label = $"calendar-attempt date={CalendarDay.LabelFor(date)}";
+        Log.Debug(Log.LogCategory.Display, $"MapThumbnail: request {label} token={token}");
+        _ = RenderAsync(() =>
+            CalendarStore.LoadAttempt(date)?.State
+            ?? throw new InvalidOperationException("no stored attempt"),
+            label, token);
+    }
+
     /// <summary>Preview a starting map by slot name. Resolves through
     /// <see cref="SaveStore.LoadStartingMap"/> (user maps win, bundled
     /// fallback) so bundled catalog rows preview too; for the editor's

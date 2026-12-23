@@ -27,11 +27,13 @@ public partial class Main : Node2D
     /// resumed game can keep showing "Map: foo" in the bottom-left.
     /// </summary>
     private string? _originMapName;
-    /// <summary>Campaign level this game plays, or null for
-    /// freeform games. Read from GameSettings / the loaded save in _Ready;
-    /// drives the win-recording GameEnded hook, the campaign victory
-    /// overlay, and the CampaignLevel field of every save written.</summary>
-    private int? _campaignLevel;
+    /// <summary>The ladder this game plays — a campaign level or a calendar
+    /// day — or null for freeform / starting-map / diagnostic games. Built
+    /// from GameSettings / the loaded save's pointer in _Ready; drives the
+    /// roster, terrain and mode, the result-recording hooks, the ladder
+    /// victory overlay, the attempt writes, and the pointer fields of every
+    /// save written.</summary>
+    private LadderSession? _ladder;
     /// <summary>True when this scene was opened to play back a stored
     /// campaign attempt (the sheet's Watch Replay): BeginReplay runs
     /// instead of Resume, intros are skipped, and no attempt is written.</summary>
@@ -238,23 +240,23 @@ public partial class Main : Node2D
         // play scene can do the right thing for each case.
         bool isStartingMap = pendingLoad != null && pendingLoad.State.Turns.TurnNumber == 0;
 
-        // Campaign pointer. A fresh menu launch arrives with
-        // GameSettings.CampaignLevel already set (campaign screen) or
-        // cleared (freeform Start Game). Loads override it from the save:
-        // a resumed campaign autosave restores its level so the win still
-        // counts; a freeform save (null in the file) clears any leftover.
-        // Starting-map and diagnostic games are never campaign games.
+        // Ladder pointers. A fresh menu launch arrives with exactly one of
+        // GameSettings.CampaignLevel / CalendarDate set (campaign or calendar
+        // screen) or both cleared (freeform Start Game). Loads override them
+        // from the save: a resumed ladder game restores its pointer so the
+        // result still counts; a freeform save (nulls in the file) clears any
+        // leftover. Starting-map and diagnostic games are never ladder games.
         if (pendingLoad != null || diagnosticMode)
         {
-            GameSettings.CampaignLevel = (isStartingMap || diagnosticMode)
-                ? null
-                : pendingLoad!.CampaignLevel;
+            bool noLadder = isStartingMap || diagnosticMode;
+            GameSettings.CampaignLevel = noLadder ? null : pendingLoad!.CampaignLevel;
+            GameSettings.CalendarDate = noLadder ? null : pendingLoad!.CalendarDate;
         }
-        _campaignLevel = GameSettings.CampaignLevel;
-        if (_campaignLevel is int campaignLvl)
+        _ladder = LadderSession.FromSettings();
+        if (_ladder != null)
         {
-            Log.Info(Log.LogCategory.Campaign,
-                $"Main: campaign game for level {CampaignProgress.LabelFor(campaignLvl)}" +
+            Log.Info(_ladder.LogCategory,
+                $"Main: {_ladder.Kind} game for {_ladder.Label}" +
                 (pendingLoad != null ? " (resumed from save)" : ""));
         }
 
@@ -300,19 +302,16 @@ public partial class Main : Node2D
         }
         else
         {
-            // A campaign game's roster comes from the level (human at the
-            // level's slot, rest Computer), never the freeform PlayerKinds —
-            // so playing a campaign level can't change the New Game default.
-            // Freeform games read the menu's selection.
-            _players = _campaignLevel is int campLevel
-                ? Player.BuildCampaignRoster(campLevel)
-                : Player.BuildRoster();
-            // Campaign levels derive their terrain densities from the level number
-            // (fixed + reproducible, independent of the freeform New Game
+            // A ladder game's roster comes from its level / date (human at
+            // the derived slot, rest Computer), never the freeform PlayerKinds
+            // — so playing one can't change the New Game default. Freeform
+            // games read the menu's selection.
+            _players = _ladder?.BuildRoster() ?? Player.BuildRoster();
+            // Ladder games derive their terrain densities from the level /
+            // date (fixed + reproducible, independent of the freeform New Game
             // steppers); freeform games use the player's chosen densities.
-            MapGenOptions mapGenOptions = _campaignLevel is int featureLvl
-                ? CampaignProgress.MapGenOptionsForLevel(featureLvl)
-                : new MapGenOptions(
+            MapGenOptions mapGenOptions = _ladder?.MapGenOptions
+                ?? new MapGenOptions(
                     TreeDensity: GameSettings.TreeDensity,
                     MountainDensity: GameSettings.MountainDensity,
                     GoldDensity: GameSettings.GoldDensity,
@@ -324,15 +323,13 @@ public partial class Main : Node2D
                 $"mtn={mapGenOptions.MountainDensity} gold={mapGenOptions.GoldDensity} " +
                 $"clump={mapGenOptions.ClumpingFactor} neutral={mapGenOptions.NeutralDensity} " +
                 $"barb={mapGenOptions.BarbarianDensity} " +
-                $"(campaign={_campaignLevel?.ToString() ?? "no"})");
-            // A campaign level derives its mode from the level (Rising Tides is a
-            // rare Soldier+ complication); freeform/diagnostic games
-            // honor the menu's (or FOUREXHEX_MODE's) selection.
-            GameMode mode = _campaignLevel is int campaignModeLevel
-                ? CampaignProgress.ModeForLevel(campaignModeLevel)
-                : GameSettings.Mode;
-            Log.Info(Log.LogCategory.Campaign,
-                $"Main: game mode = {mode} (campaign={_campaignLevel?.ToString() ?? "no"})");
+                $"(ladder={_ladder?.Label ?? "no"})");
+            // A ladder game derives its mode from the level / date; freeform
+            // and diagnostic games honor the menu's (or FOUREXHEX_MODE's)
+            // selection.
+            GameMode mode = _ladder?.Mode ?? GameSettings.Mode;
+            Log.Info(_ladder?.LogCategory ?? Log.LogCategory.Campaign,
+                $"Main: game mode = {mode} (ladder={_ladder?.Label ?? "no"})");
             _state = ProceduralGame.Build(cols, rows, _players, seed, mapGenOptions, mode);
             _maxTurnNumber = quickDiagMode ? 200
                 : fullDiagMode ? 500
@@ -407,17 +404,9 @@ public partial class Main : Node2D
             visibleHud.NewGameClicked += RestartCurrentGame;
             visibleHud.MainMenuClicked += AbandonAndReturnToMenu;
 
-            // Campaign games swap the victory overlay for the campaign
-            // variant ("Level XX — won", Next unbeaten / Back to campaign).
-            if (_campaignLevel is int hudCampaignLevel)
-            {
-                visibleHud.SetCampaignLevel(hudCampaignLevel);
-                visibleHud.CampaignBackClicked += () =>
-                {
-                    MainMenuScene.OpenCampaignOnArrival = true;
-                    AbandonAndReturnToMenu();
-                };
-            }
+            // Ladder games swap the victory overlay for the ladder variant
+            // ("Level XX — won" / "October 16 — won", Watch Replay / Back to …).
+            _ladder?.ConfigureHud(visibleHud, AbandonAndReturnToMenu);
 
             // ESC and the Pause HUD button both raise EscRequested.
             // The pause modal lives at the scene root so its options
@@ -513,7 +502,7 @@ public partial class Main : Node2D
             seed: seed,
             aiPacer: pacer,
             achievementStore: achievementStore,
-            campaignLevel: _campaignLevel,
+            campaignLevel: _ladder?.CampaignLevelForAwards,
             aiChooser: AiDispatcher.ChooseForCurrentPlayer,
             maxTurnNumber: _maxTurnNumber,
             loadedReplay: loadedReplay,
@@ -590,9 +579,8 @@ public partial class Main : Node2D
                 // start-of-turn bookkeeping and AI turns against the stored
                 // end board) — BeginReplay alone rewinds to the recorded
                 // start and plays the beats through to the ending.
-                Log.Info(Log.LogCategory.Campaign,
-                    $"Main: watch replay level " +
-                    $"{(_campaignLevel is int wl ? CampaignProgress.LabelFor(wl) : "-")} " +
+                Log.Info(_ladder?.LogCategory ?? Log.LogCategory.Campaign,
+                    $"Main: watch replay {_ladder?.Label ?? "-"} " +
                     $"({_controller.ReplayBeats.Count} beats)");
                 _controller.BeginReplay();
             }
@@ -693,14 +681,10 @@ public partial class Main : Node2D
             ShowIntro(0);
         }
 
-        // Campaign → "Level XX"; starting-map/save → prettified name;
-        // procedural → nothing (the seed is not player-facing).
-        string mapLabel = _campaignLevel != null
-            ? Strings.Get(StringKeys.MainLevelLabel,
-                ("level", CampaignProgress.LabelFor(_campaignLevel.Value)))
-            : _originMapName != null
-                ? _originMapName.Replace('_', ' ')
-                : "";
+        // Ladder → "Level XX" / "Oct 16, 2026"; starting-map/save →
+        // prettified name; procedural → nothing (the seed is not player-facing).
+        string mapLabel = _ladder?.HudMapLabel
+            ?? (_originMapName != null ? _originMapName.Replace('_', ' ') : "");
         hud.SetMapLabel(mapLabel);
         Log.Info(Log.LogCategory.Turn,
             $"Main: master seed {SeedFormat.ToHex(_controller.MasterSeed)}, map label '{mapLabel}'");
@@ -772,7 +756,7 @@ public partial class Main : Node2D
         _controller.AbandonGame();
         Log.Info(Log.LogCategory.Turn,
             $"[restart] reloading same map, seed={_controller.MasterSeed} " +
-            $"campaignLevel={_campaignLevel?.ToString() ?? "-"} originMap={_originMapName ?? "-"}");
+            $"ladder={_ladder?.Label ?? "-"} originMap={_originMapName ?? "-"}");
         GameSettings.MasterSeed = _controller.MasterSeed;
         if (_originMapName != null)
         {
@@ -792,48 +776,36 @@ public partial class Main : Node2D
     }
 
     /// <summary>
-    /// GameEnded hook for campaign games: a human win flips the level to
-    /// Won (terminal); any other ending — AI winner, turn-cap stasis,
-    /// viking wipeout — marks it Lost. No-op for freeform games
-    /// (_campaignLevel null). BeginReplay re-fires GameEnded at the end of
+    /// GameEnded hook for ladder games: a human win flips the level / day to
+    /// Won (terminal) and runs the ladder's newly-won hook; any other ending
+    /// — AI winner, turn-cap stasis, viking wipeout — marks it Lost. No-op
+    /// without a ladder. BeginReplay re-fires GameEnded at the end of
     /// playback: MarkWon is idempotent, and the Lost mark is skipped in
     /// replay playback and watch sessions so a re-watched ending changes
     /// nothing.
     /// </summary>
     private void OnGameEndedRecordCampaignResult()
     {
-        if (_campaignLevel is not int level) return;
+        if (_ladder is not LadderSession ladder) return;
         Player? winner = _session.Winner.HasValue
             ? _players.FirstOrDefault(p => p.Id == _session.Winner.Value)
             : null;
         if (winner?.Kind == PlayerKind.Human)
         {
-            if (CampaignStore.MarkWon(level))
-            {
-                // Newly won — raise the campaign achievement facts through
-                // the controller's gated seam (it owns the taint guards and
-                // the unlock banner).
-                CampaignProgress progress = CampaignStore.Progress;
-                int tier = level / CampaignProgress.TierSize;
-                _controller.RaiseCampaignLevelWon(new CampaignLevelWonEvent(
-                    Level: level,
-                    WonCount: progress.WonCount,
-                    TierIndex: tier,
-                    TierWonCount: progress.TierWonCount(tier)));
-            }
+            if (ladder.MarkWon()) ladder.OnNewlyWon(_controller);
         }
         else if (_watchReplay || _controller.IsReplayMode)
         {
-            Log.Debug(Log.LogCategory.Campaign,
-                $"Main: campaign level {CampaignProgress.LabelFor(level)} lost mark " +
+            Log.Debug(ladder.LogCategory,
+                $"Main: {ladder.Kind} {ladder.Label} lost mark " +
                 $"skipped (watch={_watchReplay}, replay={_controller.IsReplayMode})");
         }
         else
         {
-            Log.Info(Log.LogCategory.Campaign,
-                $"Main: campaign level {CampaignProgress.LabelFor(level)} ended " +
+            Log.Info(ladder.LogCategory,
+                $"Main: {ladder.Kind} {ladder.Label} ended " +
                 $"without a human win (winner: {winner?.Name ?? "none"}) — marking lost");
-            CampaignStore.MarkLost(level);
+            ladder.MarkLost();
         }
     }
 
@@ -852,14 +824,14 @@ public partial class Main : Node2D
 
     /// <summary>
     /// Autosave handler, every time a human turn begins, so closing the
-    /// game between turns never loses progress. A campaign game writes its
-    /// level's stored attempt (<see cref="CampaignStore.RecordAttempt"/>)
-    /// and leaves the global "autosave" slot alone, so a campaign attempt
-    /// and a freeform autosave coexist; everything else writes the slot.
+    /// game between turns never loses progress. A ladder game writes its
+    /// level's / day's stored attempt (<see cref="LadderSession.RecordAttempt"/>)
+    /// and leaves the global "autosave" slot alone, so a ladder attempt and
+    /// a freeform autosave coexist; everything else writes the slot.
     /// </summary>
     private void OnHumanTurnStartedAutosave()
     {
-        if (_campaignLevel is int level) WriteCampaignAttempt(level, winnerIndex: null);
+        if (_ladder != null) WriteLadderAttempt(winnerIndex: null);
         else WriteAutosaveSlot();
     }
 
@@ -870,7 +842,8 @@ public partial class Main : Node2D
             _saveStore.WriteAutosave(_state, _controller.MasterSeed, _players,
                 _maxTurnNumber, _originMapName, _session.ClaimVictoryPromptedHighestThreshold,
                 replay: BuildReplaySnapshot(),
-                campaignLevel: _campaignLevel);
+                campaignLevel: _ladder?.CampaignLevelForSave,
+                calendarDate: _ladder?.CalendarDateForSave);
         }
         catch (System.Exception ex)
         {
@@ -878,66 +851,66 @@ public partial class Main : Node2D
         }
     }
 
-    private void WriteCampaignAttempt(int level, int? winnerIndex)
+    private void WriteLadderAttempt(int? winnerIndex)
     {
         try
         {
-            CampaignStore.RecordAttempt(level, _state, _controller.MasterSeed, _players,
+            _ladder!.RecordAttempt(_state, _controller.MasterSeed, _players,
                 _maxTurnNumber, _session.ClaimVictoryPromptedHighestThreshold,
                 replay: BuildReplaySnapshot(),
                 winnerIndex: winnerIndex);
         }
         catch (System.Exception ex)
         {
-            GD.PushError($"Campaign attempt save failed: {ex.Message}");
+            GD.PushError($"{_ladder!.Kind} attempt save failed: {ex.Message}");
         }
     }
 
     /// <summary>
-    /// HumanEliminated hook for campaign games: the player's game is over
+    /// HumanEliminated hook for ladder games: the player's game is over
     /// the moment their last capital falls, whatever the AIs do next — mark
-    /// the level Lost and store the attempt as finished with no winner
+    /// the level / day Lost and store the attempt as finished with no winner
     /// (a later GameEnded write replaces it with the real winner). Once per
     /// game; never in replay playback or a watch session.
     /// </summary>
     private void OnHumanEliminatedRecordCampaignLoss(PlayerId eliminated)
     {
-        if (_campaignLevel is not int level) return;
+        if (_ladder is not LadderSession ladder) return;
         if (_watchReplay || _controller.IsReplayMode || _eliminationAttemptWritten)
         {
-            Log.Debug(Log.LogCategory.Campaign,
-                $"Main: campaign level {CampaignProgress.LabelFor(level)} elimination " +
+            Log.Debug(ladder.LogCategory,
+                $"Main: {ladder.Kind} {ladder.Label} elimination " +
                 $"skipped (watch={_watchReplay}, replay={_controller.IsReplayMode}, " +
                 $"written={_eliminationAttemptWritten})");
             return;
         }
         _eliminationAttemptWritten = true;
-        Log.Info(Log.LogCategory.Campaign,
-            $"Main: campaign level {CampaignProgress.LabelFor(level)} human eliminated " +
+        Log.Info(ladder.LogCategory,
+            $"Main: {ladder.Kind} {ladder.Label} human eliminated " +
             $"({eliminated}) — marking lost");
-        CampaignStore.MarkLost(level);
-        WriteCampaignAttempt(level, winnerIndex: -1);
+        ladder.MarkLost();
+        WriteLadderAttempt(winnerIndex: -1);
     }
 
     /// <summary>
-    /// GameEnded hook: store the finished campaign game as the level's
+    /// GameEnded hook: store the finished ladder game as the level's / day's
     /// attempt, stamped with its winner. Once per game — a replay's re-fired
     /// GameEnded and a watch-only session never write (the stored file
     /// already holds this ending).
     /// </summary>
     private void OnGameEndedRecordCampaignAttempt()
     {
-        if (_campaignLevel is not int level) return;
+        if (_ladder is not LadderSession ladder) return;
         if (_watchReplay || _controller.IsReplayMode || _finalAttemptWritten)
         {
-            Log.Debug(Log.LogCategory.Campaign,
-                $"Main: campaign attempt final write skipped " +
+            Log.Debug(ladder.LogCategory,
+                $"Main: {ladder.Kind} attempt final write skipped " +
                 $"(watch={_watchReplay}, replay={_controller.IsReplayMode}, written={_finalAttemptWritten})");
             return;
         }
         _finalAttemptWritten = true;
         int winnerIndex = _session.Winner is PlayerId w ? (w.IsNone ? -1 : w.Index) : -1;
-        WriteCampaignAttempt(level, winnerIndex);
+        WriteLadderAttempt(winnerIndex);
     }
 
     /// <summary>
@@ -1041,7 +1014,8 @@ public partial class Main : Node2D
             _saveStore.WriteSlot(name, _state, _controller.MasterSeed, _players,
                 _maxTurnNumber, _originMapName, _session.ClaimVictoryPromptedHighestThreshold,
                 replay: BuildReplaySnapshot(),
-                campaignLevel: _campaignLevel);
+                campaignLevel: _ladder?.CampaignLevelForSave,
+                calendarDate: _ladder?.CalendarDateForSave);
         }
         catch (System.Exception ex)
         {

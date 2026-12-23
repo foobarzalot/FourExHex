@@ -66,6 +66,14 @@ public sealed class LoadedSave
     public int? CampaignLevel { get; }
 
     /// <summary>
+    /// Calendar date this game was launched from (see <see cref="CalendarDay"/>),
+    /// or null for every other game. Restored into
+    /// <see cref="GameSettings.CalendarDate"/> on load so a resumed calendar
+    /// game can still record its result.
+    /// </summary>
+    public DateOnly? CalendarDate { get; }
+
+    /// <summary>
     /// Display-only attribution baked into shared starting maps at
     /// export. Null for in-progress saves, legacy files, and maps whose
     /// author was never set — the UI keys attribution off null.
@@ -96,7 +104,8 @@ public sealed class LoadedSave
         int? campaignLevel = null,
         bool mapHasBakedKinds = false,
         string? author = null,
-        int? winnerIndex = null)
+        int? winnerIndex = null,
+        DateOnly? calendarDate = null)
     {
         State = state;
         Players = players;
@@ -110,6 +119,7 @@ public sealed class LoadedSave
         Tutorial = tutorial;
         Replay = replay;
         CampaignLevel = campaignLevel;
+        CalendarDate = calendarDate;
         Author = author;
         WinnerIndex = winnerIndex;
     }
@@ -158,7 +168,8 @@ public static class SaveSerializer
         Tutorial? tutorial = null,
         Replay? replay = null,
         int? campaignLevel = null,
-        int? winnerIndex = null)
+        int? winnerIndex = null,
+        DateOnly? calendarDate = null)
         => SerializeInternal(
             state, masterSeed, players, slotName, maxTurnNumber,
             includeKind: true, originMapName: originMapName,
@@ -166,7 +177,8 @@ public static class SaveSerializer
             tutorial: tutorial,
             replay: replay,
             campaignLevel: campaignLevel,
-            winnerIndex: winnerIndex);
+            winnerIndex: winnerIndex,
+            calendarDate: calendarDate);
 
     /// <summary>
     /// Serialize a starting map — same JSON format as <see cref="Serialize"/>.
@@ -207,7 +219,8 @@ public static class SaveSerializer
         Replay? replay,
         int? campaignLevel,
         string? author = null,
-        int? winnerIndex = null)
+        int? winnerIndex = null,
+        DateOnly? calendarDate = null)
     {
         var data = new SaveData
         {
@@ -237,6 +250,9 @@ public static class SaveSerializer
             ReplayVersion = (tutorial?.Replay ?? replay) == null
                 ? null : CurrentReplayVersion,
             CampaignLevel = campaignLevel,
+            // The calendar day (yyyymmdd key) for a calendar-ladder game; null
+            // (omitted) for every other game, so the wire format is unchanged.
+            CalendarDate = calendarDate is DateOnly day ? CalendarDay.Key(day) : null,
             // Who won, for a save written at game end. Null (omitted) for
             // every in-progress save, so the wire format is unchanged.
             WinnerIndex = winnerIndex,
@@ -447,6 +463,9 @@ public static class SaveSerializer
             tutorial: tutorial,
             replay: replay,
             campaignLevel: data.CampaignLevel,
+            // A key that is not a real date degrades to "not a calendar game".
+            calendarDate: data.CalendarDate is int key && CalendarDay.TryFromKey(key, out DateOnly calendarDay)
+                ? calendarDay : null,
             mapHasBakedKinds: mapHasBakedKinds,
             author: string.IsNullOrEmpty(data.Author) ? null : data.Author,
             winnerIndex: data.WinnerIndex);
@@ -1354,6 +1373,12 @@ public sealed class SaveData
     /// campaign screen. Null for freeform games.
     /// </summary>
     public int? CampaignLevel { get; set; }
+
+    /// <summary>
+    /// Calendar date (<see cref="CalendarDay.Key"/>, <c>yyyymmdd</c>) for games
+    /// launched from the calendar screen. Null for every other game.
+    /// </summary>
+    public int? CalendarDate { get; set; }
 
     /// <summary>
     /// Winner of a finished game: the winner's slot index, or -1 for a

@@ -159,6 +159,10 @@ public static class StringKeys
     public const string HudButtonWinNow = "hud.button.win_now";
     public const string HudButtonContinuePlaying = "hud.button.continue_playing";
     public const string HudButtonBackToCampaign = "hud.button.back_to_campaign";
+    public const string HudButtonBackToCalendar = "hud.button.back_to_calendar";
+    public const string HudOverlayCalendarEyebrow = "hud.overlay.calendar.eyebrow";
+    public const string HudCalendarDayWon = "hud.calendar.day_won";
+    public const string HudCalendarProgress = "hud.calendar.progress";
 
     // Guided UI tour (HudView.BuildTourSteps).
     public const string HudTourIntroTitle = "hud.tour.intro.title";
@@ -226,6 +230,7 @@ public static class StringKeys
     public const string MenuResume = "menu.resume";
     public const string MenuPlayGame = "menu.play_game";
     public const string MenuCampaign = "menu.campaign";
+    public const string MenuCalendar = "menu.calendar";
     public const string MenuAchievements = "menu.achievements";
     public const string MenuPlayTutorial = "menu.play_tutorial";
     public const string MenuLoadGame = "menu.load_game";
@@ -361,6 +366,33 @@ public static class StringKeys
     public const string CampaignBlurbFogOfWar = "campaign.blurb.fog_of_war";
     public const string CampaignBlurbVikingRaiders = "campaign.blurb.viking_raiders";
 
+    // Calendar screen + confirm sheet.
+    public const string CalendarBackButton = "calendar.back_button";
+    public const string CalendarDayTitle = "calendar.day_title";
+    public const string CalendarStatus = "calendar.status";
+    public const string CalendarStatusToday = "calendar.status.today";
+    public const string CalendarRestartTitle = "calendar.restart_title";
+    public const string CalendarRestartBody = "calendar.restart_body";
+    public const string CalendarWeekdaySun = "calendar.weekday.sun";
+    public const string CalendarWeekdayMon = "calendar.weekday.mon";
+    public const string CalendarWeekdayTue = "calendar.weekday.tue";
+    public const string CalendarWeekdayWed = "calendar.weekday.wed";
+    public const string CalendarWeekdayThu = "calendar.weekday.thu";
+    public const string CalendarWeekdayFri = "calendar.weekday.fri";
+    public const string CalendarWeekdaySat = "calendar.weekday.sat";
+
+    /// <summary>The weekday-abbreviation key for a column of the month grid.</summary>
+    public static string ForWeekday(System.DayOfWeek day) => day switch
+    {
+        System.DayOfWeek.Sunday => CalendarWeekdaySun,
+        System.DayOfWeek.Monday => CalendarWeekdayMon,
+        System.DayOfWeek.Tuesday => CalendarWeekdayTue,
+        System.DayOfWeek.Wednesday => CalendarWeekdayWed,
+        System.DayOfWeek.Thursday => CalendarWeekdayThu,
+        System.DayOfWeek.Friday => CalendarWeekdayFri,
+        _ => CalendarWeekdaySat,
+    };
+
     // Achievements panel + unlock banner.
     public const string AchieveTitle = "achieve.title";
     public const string AchieveHeaderCount = "achieve.header_count";
@@ -427,6 +459,7 @@ public static class StringKeys
 
     // In-game chrome owned by Main.
     public const string MainLevelLabel = "main.level_label";
+    public const string MainDayLabel = "main.day_label";
     public const string PauseTitle = "pause.title";
     public const string PauseRestart = "pause.restart";
     public const string PauseRestartTitle = "pause.restart_title";

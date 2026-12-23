@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 FooBarzalot
+using System;
 using System.Collections.Generic;
 
 /// <summary>
@@ -148,12 +149,38 @@ public class Player
     /// the same level always plays the same players and a campaign launch can't
     /// change your New Game default.
     /// </summary>
-    public static List<Player> BuildCampaignRoster(int level)
+    public static List<Player> BuildCampaignRoster(int level) =>
+        BuildLadderRoster(
+            CampaignProgress.ActiveColorSlotsForLevel(level),
+            CampaignProgress.HumanColorSlotForLevel(level),
+            CampaignProgress.DifficultyForLevel(level));
+
+    /// <summary>
+    /// Build the roster for a calendar day — the day's deterministic 3–6
+    /// colors with the single human at <see cref="CalendarDay.HumanColorSlotFor"/>
+    /// at <see cref="CalendarDay.HumanDifficulty"/> (Soldier, the same for
+    /// everyone), every other active slot a Soldier Computer.
+    /// </summary>
+    public static List<Player> BuildCalendarRoster(DateOnly date) =>
+        BuildLadderRoster(
+            CalendarDay.ActiveColorSlotsFor(date),
+            CalendarDay.HumanColorSlotFor(date),
+            CalendarDay.HumanDifficulty);
+
+    /// <summary>
+    /// The one-human ladder roster shared by the campaign and the calendar:
+    /// every slot in <paramref name="activeSlots"/> (ascending color slots)
+    /// joins, the single human at <paramref name="humanSlot"/> carrying
+    /// <paramref name="humanDifficulty"/>, every other active slot a Soldier
+    /// Computer. The compact roster keeps each player's original color slot
+    /// (`PlayerId.FromIndex`) and never touches the freeform
+    /// <see cref="GameSettings.PlayerKinds"/>.
+    /// </summary>
+    public static List<Player> BuildLadderRoster(
+        IReadOnlyList<int> activeSlots, int humanSlot, Difficulty humanDifficulty)
     {
-        int humanSlot = CampaignProgress.HumanColorSlotForLevel(level);
-        Difficulty humanDifficulty = CampaignProgress.DifficultyForLevel(level);
         var players = new List<Player>();
-        foreach (int slot in CampaignProgress.ActiveColorSlotsForLevel(level))
+        foreach (int slot in activeSlots)
         {
             bool isHuman = slot == humanSlot;
             players.Add(new Player(

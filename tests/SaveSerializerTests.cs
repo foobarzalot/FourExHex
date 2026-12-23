@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 FooBarzalot
+using System;
 using System.Collections.Generic;
 using Xunit;
 
@@ -1129,6 +1130,49 @@ public class SaveSerializerTests
 
         Assert.DoesNotContain("CampaignLevel", json);
         Assert.Null(loaded.CampaignLevel);
+    }
+
+    [Fact]
+    public void Serialize_RoundTripPreservesCalendarDate()
+    {
+        // A calendar-day game's date rides along in the save so a resumed
+        // attempt still knows which day it is.
+        (GameState state, IReadOnlyList<Player> players) = BuildRichState();
+        var day = new DateOnly(2026, 10, 16);
+
+        string json = SaveSerializer.Serialize(state, 42, players, "s", 100, calendarDate: day);
+        LoadedSave loaded = SaveSerializer.Deserialize(json);
+
+        Assert.Contains("\"CalendarDate\": 20261016", json);
+        Assert.Equal(day, loaded.CalendarDate);
+        Assert.Null(loaded.CampaignLevel);
+    }
+
+    [Fact]
+    public void Serialize_NonCalendarGame_OmitsCalendarDateAndLoadsNull()
+    {
+        (GameState state, IReadOnlyList<Player> players) = BuildRichState();
+
+        string json = SaveSerializer.Serialize(state, 42, players, "s", 100, campaignLevel: 3);
+        LoadedSave loaded = SaveSerializer.Deserialize(json);
+
+        Assert.DoesNotContain("CalendarDate", json);
+        Assert.Null(loaded.CalendarDate);
+    }
+
+    [Fact]
+    public void Deserialize_CorruptCalendarDate_LoadsNull()
+    {
+        // A key that is not a real date degrades to "not a calendar game"
+        // rather than failing the whole load.
+        (GameState state, IReadOnlyList<Player> players) = BuildRichState();
+        string json = SaveSerializer.Serialize(state, 42, players, "s", 100,
+            calendarDate: new DateOnly(2026, 10, 16))
+            .Replace("\"CalendarDate\": 20261016", "\"CalendarDate\": 20261332");
+
+        LoadedSave loaded = SaveSerializer.Deserialize(json);
+
+        Assert.Null(loaded.CalendarDate);
     }
 
     [Fact]

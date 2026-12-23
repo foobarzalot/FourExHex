@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 FooBarzalot
+using System;
 /// <summary>
 /// Process-wide game configuration shared between the main menu and
 /// the in-game scene. Pure C# (no Godot references) so it can live
@@ -138,14 +139,23 @@ public static class GameSettings
 
     /// <summary>
     /// Campaign level index (0..255) when the next game is a campaign
-    /// launch, null for freeform games. Written by the
-    /// campaign screen alongside <see cref="MasterSeed"/> (identity
-    /// mapping: seed = level); cleared by the freeform Start Game path
-    /// so ordinary games never record campaign results. <c>Main</c>
-    /// reads it to wire the win/loss bookkeeping and the campaign
-    /// variant of the victory overlay.
+    /// launch, null otherwise. Written by the campaign screen alongside
+    /// <see cref="MasterSeed"/> (<see cref="CampaignProgress.SeedForLevel"/>);
+    /// cleared by the freeform / Quick Play / calendar launch paths so no
+    /// other game records campaign results. <c>Main</c> reads it to wire
+    /// the win/loss bookkeeping and the ladder variant of the victory
+    /// overlay. Mutually exclusive with <see cref="CalendarDate"/>.
     /// </summary>
     public static int? CampaignLevel = null;
+
+    /// <summary>
+    /// Calendar date when the next game is a calendar-day launch, null
+    /// otherwise. Written by the calendar screen alongside
+    /// <see cref="MasterSeed"/> (<see cref="CalendarDay.SeedFor"/>); cleared
+    /// by every other launch path. <c>Main</c> reads it exactly as it reads
+    /// <see cref="CampaignLevel"/>. Mutually exclusive with it.
+    /// </summary>
+    public static DateOnly? CalendarDate = null;
 
     /// <summary>
     /// Selectable game mode for the next freeform launch. Written
@@ -154,7 +164,9 @@ public static class GameSettings
     /// <see cref="GameMode.Freeform"/> and is reset to Freeform on the
     /// freeform/Quick Play start paths (mirroring how <see cref="CampaignLevel"/>
     /// is cleared) so an ordinary game is never accidentally a Rising Tides one.
-    /// Campaign launches always run Freeform rules.
+    /// Campaign and calendar launches ignore it and derive their mode from the
+    /// level / date (<see cref="CampaignProgress.ModeForLevel"/>,
+    /// <see cref="CalendarDay.ModeFor"/>).
     /// </summary>
     public static GameMode Mode = GameMode.Freeform;
 
