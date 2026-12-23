@@ -6,13 +6,13 @@ using Godot;
 /// <summary>
 /// The shared shell of the two ladder screens (<see cref="CampaignPanel"/>,
 /// <see cref="CalendarPanel"/>): a viewport-filling panel with a fixed header
-/// (serif back button, «won / total» stat, thin progress bar) over one
-/// vertically scrolling column of sections, each a full-width header bar
-/// (name left, stat right) above a custom-drawn honeycomb of hex tokens.
-/// Subclasses add their sections with <see cref="AddSection"/>, size the
-/// tokens through the natural block width they pass to the constructor, and
-/// draw/hit-test cells through a <see cref="HexGrid"/>. Orientation flips
-/// rebuild the panel (<see cref="MainMenuScene"/>); all state lives in the
+/// (serif back button, «won / total» stat, thin progress bar) over a
+/// vertically scrolling grid of sections (one or more per row), each a
+/// header bar (name left, stat right) above a custom-drawn honeycomb of hex
+/// tokens. Subclasses add their sections with <see cref="AddSection"/>, size
+/// the tokens through the natural block width they pass to the constructor
+/// (shrink-only, refit on every resize), and draw/hit-test cells through a
+/// <see cref="HexGrid"/>. Orientation flips rebuild the panel (<see cref="MainMenuScene"/>); all state lives in the
 /// stores, so a rebuild loses nothing.
 ///
 /// Status visual language (<see cref="LadderCellStyle"/>): won = solid green
